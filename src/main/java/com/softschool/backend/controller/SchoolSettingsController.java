@@ -22,9 +22,11 @@ import java.util.Map;
  * (School.schoolId, e.g. "SS_77_12") — settings are no longer a single
  * global row.
  *
- *   GET   /api/settings/{schoolId}         -> load everything (Info & Setting tab wires all fields at once)
- *   PUT   /api/settings/{schoolId}         -> "Save All" button (school info + admission mandatory fields + classes + late fee + pay variables)
+ *   GET   /api/settings/{schoolId}         -> load everything (School Info tab wires all fields at once)
+ *   PUT   /api/settings/{schoolId}         -> "Save All" button (school info + classes + late fee + pay variables)
  *   PUT   /api/settings/{schoolId}/timing  -> "Save" button (Attendance Setting tab: auto-save times + daily absent notice, saved separately)
+ *   PUT   /api/settings/{schoolId}/language-> admin portal language ("en" | "ur"), saved on its own so the
+ *                                             Settings page can apply it the moment it is picked
  *   GET   /api/settings/{schoolId}/classes -> just the class fee structure grid
  *   POST  /api/settings/{schoolId}/reset   -> "Reset" button (restores defaults for that school)
  *
@@ -157,17 +159,20 @@ public class SchoolSettingsController {
         if (incoming.getLateFeeRepeatEnabled() != null) settings.setLateFeeRepeatEnabled(incoming.getLateFeeRepeatEnabled());
         if (incoming.getLateFeeIntervalDays() != null && incoming.getLateFeeIntervalDays() > 0) settings.setLateFeeIntervalDays(incoming.getLateFeeIntervalDays());
 
+        // Admin portal language.
+        // Only written when the request actually carries a supported value: an older
+        // app build, or the hybrid upload replaying a row saved before this column
+        // existed, sends no language, and must not quietly reset an Urdu portal to
+        // English. The Settings page sends it on every save, so the normal path does
+        // set it here.
+        if (incoming.isLanguageProvided()) {
+            settings.setLanguage(incoming.getLanguage());
+        }
+
         // Pay variables
         settings.setPayPenaltyType(incoming.getPayPenaltyType());
         settings.setPayPenaltyValue(incoming.getPayPenaltyValue());
         settings.setPayBonus(incoming.getPayBonus());
-
-        // Admission form: which mandatory fields have been switched to optional.
-        // null = the caller did not send the field (older client) -> keep what is stored.
-        // Only known field keys are kept, so nothing arbitrary is ever persisted.
-        if (incoming.getAdmissionOptionalFields() != null) {
-            settings.setAdmissionOptionalFields(sanitizeAdmissionOptionalFields(incoming.getAdmissionOptionalFields()));
-        }
 
         // Classes (replace entire list, mirrors frontend's saveAll() rebuild)
         settings.setClasses(incomingClasses);
@@ -175,23 +180,6 @@ public class SchoolSettingsController {
         syncExistingStudentFees(schoolId, previousFees, incomingClasses);
 
         return ResponseEntity.ok(repository.save(settings));
-    }
-
-    /** The admission-form fields whose mandatory "*" can be switched on/off (keys = input name attributes). */
-    private static final java.util.Set<String> ADMISSION_TOGGLEABLE_FIELDS = new java.util.LinkedHashSet<>(java.util.Arrays.asList(
-            "admissionDate", "studentClass", "section",
-            "fullName", "gender", "dob", "studentBform", "orphanStatus",
-            "guardianName", "guardianRole", "guardianCnic",
-            "phone1", "phone2", "permanentAddress", "mailingAddress"));
-
-    /** Keeps only known field keys, de-duplicated, as a clean comma-separated string. */
-    private String sanitizeAdmissionOptionalFields(String raw) {
-        java.util.Set<String> clean = new java.util.LinkedHashSet<>();
-        for (String part : raw.split(",")) {
-            String key = part.trim();
-            if (ADMISSION_TOGGLEABLE_FIELDS.contains(key)) clean.add(key);
-        }
-        return String.join(",", clean);
     }
 
     /**
@@ -314,6 +302,39 @@ public class SchoolSettingsController {
         // "Attendance Setting" tab: daily absent notice to parents
         settings.setDailyAbsentNotify(incoming.getDailyAbsentNotify());
 
+        return ResponseEntity.ok(repository.save(settings));
+    }
+
+    /**
+     * PUT /api/settings/{schoolId}/language — the admin portal's language.
+     *
+     * Its own route rather than part of "Save All" for two reasons: the Settings page
+     * applies the language the moment it is picked, so it must not also push whatever
+     * half-edited values are sitting in the other tabs; and a save this small should
+     * not be able to fail because an unrelated field is invalid.
+     *
+     * Body: { "language": "en" } or { "language": "ur" }
+     *
+     * Deliberately NOT behind requireFeature(FEATURE_SETTINGS): reading the portal in
+     * your own language is not a paid feature, and a school whose plan has settings
+     * locked still has to be able to use the app. Add the check here if you would
+     * rather it followed the rest of the Settings page.
+     */
+    @PutMapping("/{schoolId}/language")
+    public ResponseEntity<?> saveLanguage(@PathVariable String schoolId,
+                                          @RequestBody Map<String, String> body) {
+        String language = body == null ? null : body.get("language");
+        if (!SchoolSettings.isSupportedLanguage(language)) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", "Language must be \"en\" or \"ur\"."));
+        }
+        SchoolSettings settings = repository.findBySchoolId(schoolId).orElseGet(() -> {
+            SchoolSettings fresh = new SchoolSettings();
+            fresh.setSchoolId(schoolId);
+            return fresh;
+        });
+        settings.setSchoolId(schoolId);
+        settings.setLanguage(language);
         return ResponseEntity.ok(repository.save(settings));
     }
 
