@@ -14,7 +14,6 @@ import java.util.List;
  *   - Late fee rules
  *   - Global pay variables (leave penalty / bonus)
  *   - Attendance auto-save timings
- *   - Admission form mandatory-field switches (which fields show the red "*")
  *
  * Deleted automatically (via SchoolSettingsRepository.deleteBySchoolId)
  * whenever the parent School is permanently deleted in SuperAdminController.
@@ -79,14 +78,33 @@ public class SchoolSettings {
     // the parent of each absent student gets one notice in the School Office chat.
     private Boolean dailyAbsentNotify = false;
 
-    // ── Admission Form: mandatory-field switches ─────────────────────────
-    // Comma-separated keys of the admission-form fields whose red "*" has been
-    // switched OFF in Settings -> Info & Setting (e.g. "phone2,mailingAddress,gender").
-    // Stored as the OPTIONAL list (not the required list) so that a null/empty
-    // value — every existing school, and every freshly reset school — keeps
-    // today's behaviour: ALL mandatory fields stay mandatory.
-    @Column(length = 1000)
-    private String admissionOptionalFields;
+    // ── Admin Portal Language ────────────────────
+    // "en" (English, left-to-right) or "ur" (Urdu, right-to-left). One value per
+    // school, so every admin of the school opens the portal in the same language
+    // on any device. The admin app also keeps a copy in the browser's local
+    // storage, but only so the right language is on screen before this row has
+    // been fetched — this column stays the source of truth.
+    @Column(length = 8)
+    private String language = "en";
+
+    /*
+     * Did the request that produced this object actually carry a language?
+     *
+     * getLanguage() never returns null, so the controller cannot tell "the client
+     * asked for English" apart from "the client said nothing about language" by
+     * looking at the value alone. Jackson only calls a setter when the key is
+     * present in the JSON, so the setter is where that distinction lives.
+     *
+     * It matters during the rollout: an older app build, and the hybrid upload
+     * replaying a settings row that was saved on a phone before this column
+     * existed, both PUT the whole row with no language in it. Without this flag
+     * such a save would quietly put an Urdu portal back into English.
+     *
+     * Not a column and never serialized: it describes one request, not the school.
+     */
+    @Transient
+    @JsonIgnore
+    private boolean languageProvided = false;
 
     // ── Class Fee Structure ──────────────────────
     @ElementCollection(fetch = FetchType.EAGER)
@@ -396,14 +414,41 @@ public class SchoolSettings {
         this.dailyAbsentNotify = dailyAbsentNotify != null && dailyAbsentNotify;
     }
 
-    public String getAdmissionOptionalFields() {
-        return admissionOptionalFields == null ? "" : admissionOptionalFields;
+    /** Never null: rows created before this column existed read as English. */
+    public String getLanguage() {
+        return (language == null || language.isBlank()) ? "en" : language;
     }
 
-    public void setAdmissionOptionalFields(String admissionOptionalFields) {
-        this.admissionOptionalFields = admissionOptionalFields;
+    /**
+     * Anything that is not a language the portal ships is stored as English.
+     * A supported value also records that the caller really did supply one
+     * (see languageProvided).
+     */
+    public void setLanguage(String language) {
+        if (isSupportedLanguage(language)) {
+            this.language = language.trim().toLowerCase();
+            this.languageProvided = true;
+        } else {
+            // Unsupported, blank or null: keep the column valid, and treat it as
+            // "nothing was asked for" so a whole-row save does not overwrite the
+            // language the school already chose.
+            this.language = "en";
+        }
     }
 
+    /** True when the request this object was built from carried a usable language. */
+    @JsonIgnore
+    @Transient
+    public boolean isLanguageProvided() {
+        return languageProvided;
+    }
+
+    /** The languages the admin portal ships with. Add a code here when a new one is added. */
+    public static boolean isSupportedLanguage(String code) {
+        if (code == null) return false;
+        String c = code.trim().toLowerCase();
+        return c.equals("en") || c.equals("ur");
+    }
     public List<ClassFee> getClasses() {
         return classes;
     }
