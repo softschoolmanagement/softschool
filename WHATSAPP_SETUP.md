@@ -33,5 +33,33 @@ After that: marking a student **absent** (by teacher, admin or biometric save) m
 
 ## C. Rules that keep the number safe
 - Baileys is **unofficial** — WhatsApp can ban numbers that look like spam. Use a dedicated number, let it live a few days on WhatsApp first, ask parents to save the number, and only send useful messages.
-- The gateway already spaces messages 8–16 s apart (random, per school queue), caps 400 per day per school, and skips numbers not on WhatsApp.
+- The gateway already spaces messages 8–16 s apart (random, per school queue), caps 400 per day **per WhatsApp number** (a school can set a lower limit in Settings, never a higher one), and skips numbers not on WhatsApp. Messages over the limit are never refused: they wait in the queue and go out automatically after the daily reset (midnight, `SEND_TZ`).
 - If you need guaranteed delivery at scale, the official WhatsApp Business Cloud API is the only fully safe route.
+
+## D. Two WhatsApp numbers (large schools)
+A school with **more than 500 active students** sees **Settings → WhatsApp → Second WhatsApp Number** automatically. The super admin can switch it on for any other school too: **Manage school → App type & pricing → "Two WhatsApp numbers (dual sending)"** (schools in the list that can use two numbers carry a green **x2** badge).
+
+- The school links the second number exactly like the first one (QR code or link code).
+- Both numbers share **one queue**. **Number 1 sends until it reaches its daily limit (max 400), then number 2 carries on.** If both are at their limit the rest waits in the queue and number 1 starts again after the daily reset. Nothing is refused, nothing is lost.
+- A short rest between batches or a brief reconnect of number 1 does *not* move traffic to number 2; if number 1 is offline for 2+ minutes, or unlinked, number 2 sends.
+- A parent counts messages from both numbers (at most 4 a day, and the same text is never sent twice), so switching numbers never doubles what one parent receives.
+- The gateway keeps the second number under the session id `<schoolId>__w2` (its own folder in `sessions/` — back it up too). The backend only lets schools that are allowed to use two numbers link it.
+- If the super admin switches the option off for a school with 500 students or fewer, its second number is unlinked.
+
+## E. One message per family (siblings)
+Children count as one family when they share a **sibling group** (Mark as Sibling / the automatic father-CNIC link) **or the same guardian name**, **and the same WhatsApp number** (the message goes to that number; only active students).
+
+| Message | What the parent gets |
+|---|---|
+| **Absent alert** | A child with siblings waits a little. When the siblings' attendance is marked (or after `whatsapp.sibling-absent-wait-minutes`, default 15, quiet time; never more than 60) the parent gets **one** message with everyone absent today and how many. If only one child is absent the normal single alert is sent, as before. A mark corrected to *present* while waiting sends nothing. |
+| **Fee voucher** | One message listing every child's total and payable, plus the family total. It goes out as soon as all the siblings' vouchers are generated (or `whatsapp.sibling-voucher-wait-seconds`, default 120, after the last one). |
+| **Fee reminder** | One reminder per family, listing only children who still owe, with the family total. |
+
+- A student whose **fee is 0** gets no voucher message and no reminder, and is left out of the family message.
+- The wording of the three family messages is editable in Settings (**Parents with more than one child**); placeholders: `{children}` `{count}` `{student}` `{school}` and `{date}` / `{amount}` `{balance}` `{month}` `{duedate}`.
+- Waiting messages are held in memory for a few minutes; on a normal restart they are sent straight away with the siblings known so far.
+- The manual **Send to parents** popup is unchanged (one message per selected student).
+
+## F. Tests
+`cd whatsapp-service && node safety.test.mjs` (limits / rules) and `node test/dual.test.mjs` (two-number switching, queue and reset, using a fake WhatsApp socket — no real numbers needed).
+
