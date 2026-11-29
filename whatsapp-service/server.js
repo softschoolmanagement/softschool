@@ -210,9 +210,22 @@ class Session {
       this.stopping = false;
       this.killSocket();
       fs.mkdirSync(this.dir, { recursive: true });
-      const { state, saveCreds } = await useMultiFileAuthState(this.dir);
-      this.freshLink = !state.creds.registered;
-      this.linked = !this.freshLink;
+      let { state, saveCreds } = await useMultiFileAuthState(this.dir);
+      // A link-code attempt that was never finished leaves `me` + `pairingCode` in creds.json but
+      // registered=false. On the next start Baileys would then try to LOG IN with those half-made
+      // credentials, WhatsApp answers 401, and no new code (or QR) is ever produced. Start clean instead.
+      // (A QR link has `me` but no `pairingCode`, so a real link is never wiped here.)
+      if (!state.creds.registered && state.creds.pairingCode) {
+        log.info({ school: this.schoolId }, 'discarding unfinished link-code attempt');
+        fs.rmSync(this.dir, { recursive: true, force: true });
+        fs.mkdirSync(this.dir, { recursive: true });
+        ({ state, saveCreds } = await useMultiFileAuthState(this.dir));
+      }
+      // QR-linked sessions never get registered=true (only the link-code flow sets it), so a session
+      // also counts as linked when it holds a real account identity.
+      const hasIdentity = !!state.creds.registered || !!state.creds.me?.id;
+      this.freshLink = !hasIdentity;
+      this.linked = hasIdentity;
       if (this.linked && !this.downAt) this.downAt = Date.now();
       const version = await getWaVersion();
       this.state = 'connecting';
@@ -220,7 +233,7 @@ class Session {
         version,
         auth: state,
         logger: pino({ level: 'silent' }),
-        browser: Browsers.appropriate('SoftSchool'),
+        browser: Browsers.ubuntu('Chrome'),   // WhatsApp only accepts link codes from a known browser name
         printQRInTerminal: false,
         markOnlineOnConnect: false,
         syncFullHistory: false,
@@ -240,10 +253,19 @@ class Session {
       const { connection, lastDisconnect, qr } = u;
       if (qr) {
         if (this.pairPhone && !sock.authState.creds.registered) {
-          try {
-            this.pairingCode = await sock.requestPairingCode(this.pairPhone);
-            this.state = 'pairing';
-          } catch (e) { log.warn({ e: e.message }, 'pairing code failed'); }
+          // WhatsApp re-sends the QR every ~20 s. requestPairingCode() makes a NEW random code each time
+          // it is called, which invalidated the code the user was still typing. Ask exactly once per socket.
+          if (!sock.__pairingRequested) {
+            sock.__pairingRequested = true;
+            try {
+              const code = await sock.requestPairingCode(this.pairPhone);
+              if (this.sock === sock) { this.pairingCode = code; this.state = 'pairing'; }
+              log.info({ school: this.schoolId }, 'link code issued');
+            } catch (e) {
+              sock.__pairingRequested = false;   // allow a retry on the next qr event
+              log.warn({ school: this.schoolId, e: e.message }, 'pairing code failed');
+            }
+          }
         } else {
           this.qr = await QRCode.toDataURL(qr, { margin: 1, width: 300 });
           this.state = 'qr';
@@ -577,8 +599,14 @@ app.post('/sessions/:schoolId/connect', async (req, res) => {
   const s = getSession(req.params.schoolId, true);
   if (!s) return res.status(400).json({ error: 'bad schoolId' });
   if (s.state === 'connected') return res.json(s.view());
-  s.pairPhone = req.body?.phone ? normalizePhone(req.body.phone, req.body.country) : null;
+  const wantsCode = !!req.body?.phone;
+  s.pairPhone = wantsCode ? normalizePhone(req.body.phone, req.body.country) : null;
+  if (wantsCode && !s.pairPhone) return res.status(400).json({ error: 'invalid phone number' });
   s.qr = null; s.pairingCode = null;
+  if (!s.linked) {   // never touch a session that already holds a linked account
+    s.killSocket();
+    try { fs.rmSync(s.dir, { recursive: true, force: true }); } catch { /* noop */ }
+  }
   // start() itself closes any previous socket and ignores its late events, so no manual teardown here.
   try { await s.start(); } catch (e) { return res.status(500).json({ error: e.message }); }
   res.json(s.view());
