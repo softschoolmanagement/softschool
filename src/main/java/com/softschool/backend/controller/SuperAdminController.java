@@ -231,6 +231,23 @@ public class SuperAdminController {
         private Long offlinePrice;
         private Long databasePrice;
         private Long whatsappPrice;
+        // school category ("online" | "offline" | "hybrid") and the two optional discounts
+        private String schoolType;
+        private String firstYearDiscountType;
+        private Double firstYearDiscountValue;
+        private String permanentDiscountType;
+        private Double permanentDiscountValue;
+
+        public String getSchoolType() { return schoolType; }
+        public void setSchoolType(String schoolType) { this.schoolType = schoolType; }
+        public String getFirstYearDiscountType() { return firstYearDiscountType; }
+        public void setFirstYearDiscountType(String v) { this.firstYearDiscountType = v; }
+        public Double getFirstYearDiscountValue() { return firstYearDiscountValue; }
+        public void setFirstYearDiscountValue(Double v) { this.firstYearDiscountValue = v; }
+        public String getPermanentDiscountType() { return permanentDiscountType; }
+        public void setPermanentDiscountType(String v) { this.permanentDiscountType = v; }
+        public Double getPermanentDiscountValue() { return permanentDiscountValue; }
+        public void setPermanentDiscountValue(Double v) { this.permanentDiscountValue = v; }
 
         public String getCity() { return city; }
         public void setCity(String city) { this.city = city; }
@@ -263,7 +280,15 @@ public class SuperAdminController {
             if (c.length() > 80) c = c.substring(0, 80);
             school.setCity(c.isEmpty() ? null : c);
         }
-        if (req.getOfflineApp() != null) school.setOfflineApp(req.getOfflineApp());
+        // School category. The explicit schoolType wins; older frontends that only send offlineApp still work.
+        String type = normalizeSchoolType(req.getSchoolType());
+        if (type != null) {
+            school.setSchoolType(type);
+            school.setOfflineApp(!"online".equals(type));   // offline + hybrid both run the offline app
+        } else if (req.getOfflineApp() != null) {
+            school.setOfflineApp(req.getOfflineApp());
+            school.setSchoolType(req.getOfflineApp() ? "offline" : "online");
+        }
         if (req.getDatabaseSupported() != null) school.setDatabaseSupported(req.getDatabaseSupported());
         if (req.getWhatsappAutomation() != null) school.setWhatsappAutomation(req.getWhatsappAutomation());
         if (req.getWhatsappDual() != null) school.setWhatsappDual(req.getWhatsappDual());
@@ -272,17 +297,51 @@ public class SuperAdminController {
         if (req.getDatabasePrice() != null) school.setDatabasePrice(Math.max(0L, req.getDatabasePrice()));
         if (req.getWhatsappPrice() != null) school.setWhatsappPrice(Math.max(0L, req.getWhatsappPrice()));
 
-        if (Boolean.TRUE.equals(school.getOfflineApp())) {
+        // Discounts: "percent" (0-100) or "amount" (Rs). Missing fields are left untouched.
+        if (req.getFirstYearDiscountType() != null || req.getFirstYearDiscountValue() != null) {
+            school.setFirstYearDiscountType(normalizeDiscountType(req.getFirstYearDiscountType()));
+            school.setFirstYearDiscountValue(clampDiscount(school.getFirstYearDiscountType(), req.getFirstYearDiscountValue()));
+        }
+        if (req.getPermanentDiscountType() != null || req.getPermanentDiscountValue() != null) {
+            school.setPermanentDiscountType(normalizeDiscountType(req.getPermanentDiscountType()));
+            school.setPermanentDiscountValue(clampDiscount(school.getPermanentDiscountType(), req.getPermanentDiscountValue()));
+        }
+
+        // Category rules: online = no database add-on / offline price; offline = no WhatsApp automation;
+        // hybrid = both sides allowed, nothing is cleared.
+        String effective = school.getSchoolType() != null ? school.getSchoolType()
+                : (Boolean.TRUE.equals(school.getOfflineApp()) ? "offline" : "online");
+        if ("offline".equals(effective)) {
             school.setWhatsappDual(false);
             school.setWhatsappAutomation(false);
             school.setWhatsappPrice(0L);
-        } else {
+        } else if ("online".equals(effective)) {
             school.setDatabaseSupported(false);
             school.setDatabasePrice(0L);
             school.setOfflinePrice(0L);
         }
         if (!Boolean.TRUE.equals(school.getDatabaseSupported())) school.setDatabasePrice(0L);
-        if (!Boolean.TRUE.equals(school.getWhatsappAutomation())) school.setWhatsappPrice(0L);
+        if (!Boolean.TRUE.equals(school.getWhatsappAutomation())) {
+            school.setWhatsappPrice(0L);
+            school.setWhatsappDual(false);   // the second WhatsApp number only makes sense with automation on
+        }
+    }
+
+    private static String normalizeSchoolType(String t) {
+        if (t == null) return null;
+        String v = t.trim().toLowerCase();
+        return (v.equals("online") || v.equals("offline") || v.equals("hybrid")) ? v : null;
+    }
+
+    private static String normalizeDiscountType(String t) {
+        return "amount".equalsIgnoreCase(t == null ? "" : t.trim()) ? "amount" : "percent";
+    }
+
+    private static Double clampDiscount(String type, Double value) {
+        double v = (value == null || value.isNaN() || value < 0) ? 0 : value;
+        if ("percent".equals(type)) v = Math.min(v, 100);
+        else v = Math.min(v, 100_000_000d);
+        return v;
     }
 
     // ... (Keep other helper methods like buildSchoolId, nextSchoolIdSuffix, etc. exactly as they were)
