@@ -311,14 +311,17 @@ public class SuperAdminController {
         // hybrid = both sides allowed, nothing is cleared.
         String effective = school.getSchoolType() != null ? school.getSchoolType()
                 : (Boolean.TRUE.equals(school.getOfflineApp()) ? "offline" : "online");
+        // Database support is automatic: ON for hybrid schools, OFF for offline and online ones.
+        school.setDatabaseSupported("hybrid".equals(effective));
         if ("offline".equals(effective)) {
             school.setWhatsappDual(false);
             school.setWhatsappAutomation(false);
             school.setWhatsappPrice(0L);
         } else if ("online".equals(effective)) {
-            school.setDatabaseSupported(false);
             school.setDatabasePrice(0L);
             school.setOfflinePrice(0L);
+        } else if ("offline".equals(effective)) {
+            school.setDatabasePrice(0L);
         }
         if (!Boolean.TRUE.equals(school.getDatabaseSupported())) school.setDatabasePrice(0L);
         if (!Boolean.TRUE.equals(school.getWhatsappAutomation())) {
