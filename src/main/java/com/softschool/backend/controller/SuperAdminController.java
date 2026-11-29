@@ -118,11 +118,16 @@ public class SuperAdminController {
         public School school;
         public long studentCount;
         public long staffCount;
+        // true when this school may link a second WhatsApp number: the super admin switch is on OR it has more
+        // than WhatsAppService.DUAL_STUDENT_THRESHOLD active students.
+        public boolean whatsappDualAllowed;
 
         public SchoolWithUsage(School school, long studentCount, long staffCount) {
             this.school = school;
             this.studentCount = studentCount;
             this.staffCount = staffCount;
+            this.whatsappDualAllowed = Boolean.TRUE.equals(school.getWhatsappDual())
+                    || studentCount > com.softschool.backend.service.WhatsAppService.DUAL_STUDENT_THRESHOLD;
         }
     }
 
@@ -221,6 +226,7 @@ public class SuperAdminController {
         private Boolean offlineApp;
         private Boolean databaseSupported;
         private Boolean whatsappAutomation;
+        private Boolean whatsappDual;   // super admin: allow a SECOND WhatsApp number for this school (any size)
         private Long price;
         private Long offlinePrice;
         private Long databasePrice;
@@ -234,6 +240,8 @@ public class SuperAdminController {
         public void setDatabaseSupported(Boolean databaseSupported) { this.databaseSupported = databaseSupported; }
         public Boolean getWhatsappAutomation() { return whatsappAutomation; }
         public void setWhatsappAutomation(Boolean whatsappAutomation) { this.whatsappAutomation = whatsappAutomation; }
+        public Boolean getWhatsappDual() { return whatsappDual; }
+        public void setWhatsappDual(Boolean whatsappDual) { this.whatsappDual = whatsappDual; }
         public Long getPrice() { return price; }
         public void setPrice(Long price) { this.price = price; }
         public Long getOfflinePrice() { return offlinePrice; }
@@ -258,12 +266,14 @@ public class SuperAdminController {
         if (req.getOfflineApp() != null) school.setOfflineApp(req.getOfflineApp());
         if (req.getDatabaseSupported() != null) school.setDatabaseSupported(req.getDatabaseSupported());
         if (req.getWhatsappAutomation() != null) school.setWhatsappAutomation(req.getWhatsappAutomation());
+        if (req.getWhatsappDual() != null) school.setWhatsappDual(req.getWhatsappDual());
         if (req.getPrice() != null) school.setPrice(Math.max(0L, req.getPrice()));
         if (req.getOfflinePrice() != null) school.setOfflinePrice(Math.max(0L, req.getOfflinePrice()));
         if (req.getDatabasePrice() != null) school.setDatabasePrice(Math.max(0L, req.getDatabasePrice()));
         if (req.getWhatsappPrice() != null) school.setWhatsappPrice(Math.max(0L, req.getWhatsappPrice()));
 
         if (Boolean.TRUE.equals(school.getOfflineApp())) {
+            school.setWhatsappDual(false);
             school.setWhatsappAutomation(false);
             school.setWhatsappPrice(0L);
         } else {
@@ -437,6 +447,8 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
             if (!wasWhatsAppLocked && planEnforcementService.isWhatsAppBanned(school)) {
                 whatsAppService.disconnectQuietly(school.getSchoolId());
             }
+            // "Dual WhatsApp" switched off (and the school has 500 students or fewer): unlink its second number
+            whatsAppService.dualSettingChanged(school.getSchoolId());
 
             // ── PREFIX CHANGE CASCADE ────────────────────────────────────
             // Previously, changing a school's Registration prefix here only

@@ -22,6 +22,9 @@ import java.util.Map;
 @RequestMapping("/api/whatsapp")
 public class WhatsAppController {
 
+    /** Highest daily limit a school can set, per WhatsApp number (the gateway enforces the same ceiling). */
+    public static final int MAX_DAILY_LIMIT = 400;
+
     @Autowired private WhatsAppService wa;
     @Autowired private WhatsAppConfigRepository configRepo;
 
@@ -47,10 +50,18 @@ public class WhatsAppController {
         out.put("config", wa.config(id));
         // fields the "Send to parents" popup shows
         Object lim = out.get("dailyLimit"), sent = out.get("sentToday"), queued = out.get("queued");
+        // second WhatsApp number (schools with 500+ students, or switched on by the super admin)
+        Map<String, Object> dual = wa.dualInfo(id);
+        out.put("dual", dual);
         if (lim instanceof Number l && sent instanceof Number s) {
             int q = queued instanceof Number n ? n.intValue() : 0;
-            out.put("dailyCap", l.intValue());
-            out.put("remainingToday", Math.max(0, l.intValue() - s.intValue() - q));
+            int cap = l.intValue(), used = s.intValue();
+            if (dual.get("second") instanceof Map<?, ?> sec && Boolean.TRUE.equals(sec.get("connected"))
+                    && sec.get("dailyLimit") instanceof Number l2 && sec.get("sentToday") instanceof Number s2) {
+                cap += l2.intValue(); used += s2.intValue();     // both numbers' limits count
+            }
+            out.put("dailyCap", cap);
+            out.put("remainingToday", Math.max(0, cap - used - q));
         }
         out.put("quietNow", false);
         out.put("maxPerSend", WhatsAppService.MAX_PER_SEND);
@@ -75,6 +86,30 @@ public class WhatsAppController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
+    // ── second WhatsApp number ("slot 2"): only for schools with 500+ students or switched on by the super admin ──
+
+    /** Same body as /connect: {} for QR mode, or {"phone":"03001234567"} for the pairing-code mode. */
+    @PostMapping("/slot2/connect")
+    public ResponseEntity<?> connectSecond(HttpServletRequest r, @RequestBody(required = false) Map<String, String> body) {
+        requireNotBanned(r);
+        if (!wa.isConfigured()) return ResponseEntity.status(503).body(Map.of("error", "WhatsApp service is not configured on the server."));
+        if (!wa.isDualAllowed(school(r)))
+            return ResponseEntity.status(403).body(Map.of("error", "A second WhatsApp number is available for schools with more than "
+                    + WhatsAppService.DUAL_STUDENT_THRESHOLD + " students.", "code", "dual_not_allowed"));
+        try {
+            return ResponseEntity.ok(wa.connectSecond(school(r), body == null ? null : body.get("phone")));
+        } catch (Exception e) {
+            return ResponseEntity.status(502).body(Map.of("error", "WhatsApp service is unreachable."));
+        }
+    }
+
+    /** Always allowed (even after the school lost the second number) so it can still be unlinked. */
+    @PostMapping("/slot2/logout")
+    public ResponseEntity<?> logoutSecond(HttpServletRequest r) {
+        try { wa.logoutSecond(school(r)); } catch (Exception ignored) { /* nothing linked */ }
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
     @PutMapping("/config")
     public WhatsAppConfig saveConfig(HttpServletRequest r, @RequestBody Map<String, Object> in) {
         requireNotBanned(r);
@@ -83,7 +118,8 @@ public class WhatsAppController {
         if (in.containsKey("notifyAbsent")) c.setNotifyAbsent(Boolean.TRUE.equals(in.get("notifyAbsent")));
         if (in.get("dailyLimit") instanceof Number n) {
             int v = n.intValue();
-            c.setDailyLimit(v <= 0 ? null : Math.max(10, Math.min(v, 1000)));
+            // never more than 400 messages a day per WhatsApp number; messages over the limit wait in the queue, they are not refused
+            c.setDailyLimit(v <= 0 ? null : Math.max(10, Math.min(v, MAX_DAILY_LIMIT)));
             wa.pushLimit(school(r), c.getDailyLimit());
         }
         if (in.containsKey("notifyVoucher")) c.setNotifyVoucher(Boolean.TRUE.equals(in.get("notifyVoucher")));
@@ -94,6 +130,9 @@ public class WhatsAppController {
         if (in.get("absentTemplate") instanceof String s) c.setAbsentTemplate(clip(s));
         if (in.get("voucherTemplate") instanceof String s) c.setVoucherTemplate(clip(s));
         if (in.get("reminderTemplate") instanceof String s) c.setReminderTemplate(clip(s));
+        if (in.get("absentFamilyTemplate") instanceof String s) c.setAbsentFamilyTemplate(clip(s));
+        if (in.get("voucherFamilyTemplate") instanceof String s) c.setVoucherFamilyTemplate(clip(s));
+        if (in.get("reminderFamilyTemplate") instanceof String s) c.setReminderFamilyTemplate(clip(s));
         return configRepo.save(c);
     }
 
