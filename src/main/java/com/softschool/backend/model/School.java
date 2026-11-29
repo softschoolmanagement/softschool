@@ -99,6 +99,11 @@ public class School {
     // null (never set / older rows) is treated as false.
     private Boolean whatsappBanned;
 
+    // Super-admin switch: lets THIS school link a SECOND WhatsApp number (two senders, each with its own daily
+    // limit) even when it has 500 students or fewer. Schools with more than 500 active students get it
+    // automatically (see WhatsAppService.isDualAllowed). null (never set / older rows) is treated as false.
+    private Boolean whatsappDual;
+
     private LocalDate registeredAt;
     
     private LocalDate expiryDate;

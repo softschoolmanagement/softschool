@@ -19,6 +19,23 @@ public class WhatsAppConfig {
           + "was due on {duedate} and Rs. {balance} is still pending. Please pay at your earliest. "
           + "If you have already paid, kindly ignore this message.";
 
+    // Used when a parent has 2+ children (siblings) to tell in ONE message instead of one message per child.
+    // {children} = one line per child, {count} = number of children, {student} = their names, {school} {date}.
+    public static final String DEFAULT_ABSENT_FAMILY =
+            "Assalam o Alaikum. Attendance alert from {school}: {count} of your children were marked ABSENT today ({date}):\n"
+          + "{children}\n"
+          + "If this is a mistake or your children are on approved leave, please contact the school office.";
+    // {amount} / {balance} = the family's total fee / total payable of all the children listed.
+    public static final String DEFAULT_VOUCHER_FAMILY =
+            "Assalam o Alaikum. Fee voucher from {school} for {month} ({count} children):\n"
+          + "{children}\n"
+          + "Total amount: Rs. {amount}. Total payable: Rs. {balance}. Last date to pay: {duedate}. Thank you.";
+    // {balance} = the family's total still pending (only children who still owe are listed).
+    public static final String DEFAULT_REMINDER_FAMILY =
+            "Assalam o Alaikum. Fee reminder from {school} for {month}: Rs. {balance} is still pending for your {count} children:\n"
+          + "{children}\n"
+          + "Due date: {duedate}. Please pay at your earliest. If you have already paid, kindly ignore this message.";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -40,6 +57,11 @@ public class WhatsAppConfig {
     @Column(length = 1000) private String absentTemplate = DEFAULT_ABSENT;
     @Column(length = 1000) private String voucherTemplate = DEFAULT_VOUCHER;
     @Column(length = 1000) private String reminderTemplate = DEFAULT_REMINDER;
+
+    // One combined message per parent when several children (siblings) are involved. Blank = the defaults above.
+    @Column(length = 1000) private String absentFamilyTemplate = DEFAULT_ABSENT_FAMILY;
+    @Column(length = 1000) private String voucherFamilyTemplate = DEFAULT_VOUCHER_FAMILY;
+    @Column(length = 1000) private String reminderFamilyTemplate = DEFAULT_REMINDER_FAMILY;
 
     public boolean isOn()           { return Boolean.TRUE.equals(enabled); }
     public boolean wantsAbsent()    { return isOn() && !Boolean.FALSE.equals(notifyAbsent); }
