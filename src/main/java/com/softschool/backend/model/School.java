@@ -124,8 +124,30 @@ public class School {
     // Online schools only: whether the WhatsApp automation add-on is included.
     private Boolean whatsappAutomation;
 
-    // Price (Rs) the super admin charges THIS school in total.
+    // School category chosen by the super admin: "online" | "offline" | "hybrid".
+    // null (older rows) is derived from offlineApp (true = offline, otherwise online).
+    // "hybrid" schools use BOTH the offline desktop app (offlineApp = true) and the online features
+    // such as WhatsApp automation.
+    @Column(name = "school_type")
+    private String schoolType;
+
+    // Optional legacy fixed price (Rs). 0/null = no custom price: the school pays its plan price
+    // minus the discounts below. Kept so schools created before discounts existed keep their price.
     private Long price;
+
+    // ── DISCOUNTS (set by the super admin, both optional and can be combined) ──
+    // Type is "percent" (value 0-100) or "amount" (value in Rs).
+    // First-year discount: applies during the school's first year only.
+    @Column(name = "first_year_discount_type")
+    private String firstYearDiscountType;
+    @Column(name = "first_year_discount_value")
+    private Double firstYearDiscountValue;
+
+    // Permanent discount: applies every year.
+    @Column(name = "permanent_discount_type")
+    private String permanentDiscountType;
+    @Column(name = "permanent_discount_value")
+    private Double permanentDiscountValue;
 
     // Add-on prices (Rs). Only the ones that apply to the school's deployment are used.
     private Long offlinePrice;
