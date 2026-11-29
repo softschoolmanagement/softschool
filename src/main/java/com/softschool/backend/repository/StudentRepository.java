@@ -142,4 +142,12 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
 
     @Query("select s.siblingGroupId from Student s where s.schoolId = :schoolId and s.siblingGroupId is not null")
     List<String> findSiblingGroupIdsBySchoolId(@Param("schoolId") String schoolId);
+
+    // ── WhatsApp: who is a sibling of whom ───────────────────────────────
+    // Only the plain columns needed to group children of one family (no photo / certificate / fee blobs),
+    // so WhatsAppService can build its short-lived family index for a whole school cheaply.
+    // Columns: regNo, fullName, studentClass, section, guardianName, siblingGroupId, phone2, status.
+    @Query("select s.regNo, s.fullName, s.studentClass, s.section, s.guardianName, s.siblingGroupId, s.phone2, s.status " +
+           "from Student s where s.schoolId = :schoolId")
+    List<Object[]> findFamilyRowsBySchoolId(@Param("schoolId") String schoolId);
 }
