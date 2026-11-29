@@ -7,6 +7,11 @@
 // A single message is sent immediately. Bulk requests (2+ messages) and messages that follow another one
 // within a short time ("in a row") wait in the queue (saved to disk, so a restart does not lose them) and
 // are delivered a little late instead. There is no time-of-day restriction.
+//
+// DUAL WHATSAPP (large schools): a school may link a SECOND number. Its session id is "<schoolId>__w2".
+// Both numbers share ONE queue per school. WhatsApp 1 sends until its daily limit (max 400) is reached, then
+// WhatsApp 2 carries on. When both are at their limit nothing is refused: the rest waits in the queue and
+// goes out after the daily reset (WhatsApp 1 first again). A school with one number behaves exactly as before.
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
@@ -44,6 +49,7 @@ const cfg = {
     batchPauseMax: num(process.env.BATCH_PAUSE_MAX_MS, 7 * MIN),
     perRecipientDaily: num(process.env.PER_RECIPIENT_DAILY, 4),
     tz: process.env.SEND_TZ || 'Asia/Karachi',
+    maxDaily: num(process.env.MAX_DAILY_LIMIT, 400),   // hard ceiling per WhatsApp number per day (0 = no ceiling)
   },
 };
 if (!cfg.apiKey || cfg.apiKey === 'change-me') {
@@ -54,8 +60,10 @@ if (cfg.maxDelay < cfg.minDelay) cfg.maxDelay = cfg.minDelay;
 fs.mkdirSync(cfg.sessionsDir, { recursive: true });
 const log = pino({ level: process.env.LOG_LEVEL || 'info' });
 
-/** schoolId -> Session */
+/** schoolId -> Session   (a school's second number is stored as "<schoolId>__w2") */
 const sessions = new Map();
+const SEC = '__w2';
+const baseId = (id) => (id.endsWith(SEC) ? id.slice(0, -SEC.length) : id);
 const safeId = (id) => String(id || '').replace(/[^A-Za-z0-9_-]/g, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
@@ -126,6 +134,12 @@ class Session {
     this.guard = new SendGuard(cfg.guard, readJson(path.join(this.dir, 'guard.json'), {}));
     const q = readJson(path.join(this.dir, 'queue.json'), []);
     this.queue = Array.isArray(q) ? q : [];
+    // ── dual WhatsApp ──
+    this.isSecondary = schoolId.endsWith(SEC); // true for the school's second number
+    this.peer = null;       // the school's other number (set by pairUp); the two share one queue array
+    this.linked = false;    // has credentials (a linked number), even while it is briefly reconnecting
+    this.downAt = 0;        // when this number last went offline (0 = online)
+    this.inflight = null;   // message this number has taken from the shared queue and is sending right now
   }
 
   // ───────── persistence (queue + counters survive a restart) ─────────
@@ -133,12 +147,38 @@ class Session {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => { this.saveTimer = null; this.persist(); }, 1000);
   }
+  /** With two numbers the shared queue is saved in the first number's folder (or the second's when the first has none). */
+  queueOwner() {
+    if (!this.peer) return this;
+    const pri = this.isSecondary ? this.peer : this;
+    const sec = this.isSecondary ? this : this.peer;
+    return fs.existsSync(pri.dir) ? pri : sec;
+  }
   persist() {
     try {
-      if (!fs.existsSync(this.dir)) return; // wiped by logout: do not recreate
-      fs.writeFileSync(path.join(this.dir, 'queue.json'), JSON.stringify(this.queue));
-      fs.writeFileSync(path.join(this.dir, 'guard.json'), JSON.stringify(this.guard));
+      // a folder wiped by logout is never recreated here
+      if (fs.existsSync(this.dir)) fs.writeFileSync(path.join(this.dir, 'guard.json'), JSON.stringify(this.guard));
+      const o = this.queueOwner();
+      if (fs.existsSync(o.dir)) fs.writeFileSync(path.join(o.dir, 'queue.json'), JSON.stringify(this.queue));
     } catch (e) { log.warn({ school: this.schoolId, e: e.message }, 'could not save queue'); }
+  }
+
+  /** The queue is only emptied when this number is the school's only linked one; the other number keeps the waiting messages. */
+  dropQueueIfAlone() { if (!this.peer || !this.peer.canQueue()) this.queue.length = 0; }
+
+  /** Parent-level rules (duplicate text, per-parent daily cap) count messages from both numbers. */
+  ruleFor(to, text) { return this.guard.canSendTo(to, text, this.peer ? this.peer.guard : null); }
+
+  /**
+   * Second number only: may it send right now? Only while the first number cannot: its daily limit is reached,
+   * or it is not linked / has been offline for 2+ minutes. (A rest between batches or a short reconnect just waits.)
+   */
+  mayWork() {
+    const p = this.peer;
+    if (!p) return true;
+    if (p.state === 'connected') { const c = p.guard.check(); return !c.ok && c.reason === 'daily_limit'; }
+    if (!p.linked) return true;
+    return p.downAt > 0 && Date.now() - p.downAt > 120_000;
   }
 
   /** Detach and close the current socket so a stale one can never fire events or fight the new one. */
@@ -172,6 +212,8 @@ class Session {
       fs.mkdirSync(this.dir, { recursive: true });
       const { state, saveCreds } = await useMultiFileAuthState(this.dir);
       this.freshLink = !state.creds.registered;
+      this.linked = !this.freshLink;
+      if (this.linked && !this.downAt) this.downAt = Date.now();
       const version = await getWaVersion();
       this.state = 'connecting';
       const sock = makeWASocket({
@@ -212,20 +254,25 @@ class Session {
         this.qr = null; this.pairingCode = null; this.pairPhone = null; this.retries = 0;
         this.me = (sock.user?.id || '').split(':')[0].split('@')[0] || null;
         this.freshLink = false;
+        this.linked = true; this.downAt = 0;
         log.info({ school: this.schoolId, me: this.me }, 'WhatsApp connected');
         this.pump();
+        if (!this.isSecondary && this.peer) this.peer.pump();   // first number is back: let the second one re-check whether it may still send
       }
       if (connection === 'close') {
         const code = lastDisconnect?.error?.output?.statusCode;
         this.qr = null; this.pairingCode = null;
+        if (!this.downAt) this.downAt = Date.now();
         if (this.stopping) { this.state = 'disconnected'; return; }
         if (code === DisconnectReason.loggedOut) {
           // School removed the linked device from their phone -> wipe creds, they must re-link.
           log.warn({ school: this.schoolId }, 'logged out from phone');
-          this.state = 'disconnected'; this.me = null; this.queue = [];
+          this.state = 'disconnected'; this.me = null; this.linked = false;
+          this.dropQueueIfAlone();
           clearTimeout(this.wakeTimer);
           fs.rmSync(this.dir, { recursive: true, force: true });
           this.guard = new SendGuard(cfg.guard, {});
+          if (this.peer) { if (this.queue.length) this.persistSoon(); this.peer.pump(); }   // the other number takes over what is waiting
           return;
         }
         this.state = 'connecting';
@@ -252,6 +299,7 @@ class Session {
     const busy = this.queue.length > 0;
     return {
       schoolId: this.schoolId,
+      slot: this.isSecondary ? 2 : 1,
       // A number that is already linked and only briefly reconnecting is reported as "reconnecting",
       // so the Settings page keeps showing it as linked instead of flipping back to the QR screen.
       state: this.state === 'connecting' && this.me ? 'reconnecting' : this.state,
@@ -272,6 +320,7 @@ class Session {
   /** Adds messages to this school's queue. Nothing is sent from here: pump() drains it at a safe pace. */
   enqueue(items, country) {
     const queuedKeys = new Set(this.queue.map((m) => m.to + '\n' + m.text));
+    for (const f of [this.inflight, this.peer && this.peer.inflight]) if (f) queuedKeys.add(f.to + '\n' + f.text);
     // A big batch (fee vouchers for a whole class, absent alerts ...) is NOT sent in roll-number order:
     // a strictly ordered run to one class looks like a script. Shuffle it, but give every result back in
     // the caller's original order (the backend matches results by index).
@@ -319,7 +368,7 @@ class Session {
     const text = String(it?.text ?? '').trim().slice(0, cfg.maxText);
     if (!text) return { mode: 'direct', results: [{ to, accepted: false, reason: 'empty message' }] };
     // per-parent daily cap / duplicate text: same protection as the queue gives
-    const rule = this.guard.canSendTo(to, text);
+    const rule = this.ruleFor(to, text);
     if (!rule.ok) return { mode: 'direct', results: [{ to, accepted: false, reason: rule.reason }] };
 
     this.directBusy = true;
@@ -362,8 +411,14 @@ class Session {
     this.working = true;
     try {
       while (this.queue.length && this.state === 'connected') {
+        // second number: only while the first one cannot send (daily limit reached / offline)
+        if (this.isSecondary && !this.mayWork()) { this.wakeIn(60_000, 'standby'); break; }
         const c = this.guard.check();
-        if (!c.ok) { this.wakeIn(c.waitMs, c.reason); break; }
+        if (!c.ok) {
+          // first number is full for today: the second number carries on with the shared queue
+          if (!this.isSecondary && this.peer && c.reason === 'daily_limit') this.peer.pump();
+          this.wakeIn(c.waitMs, c.reason); break;
+        }
         this.waitReason = null;
 
         const m = this.queue[0];
@@ -372,12 +427,16 @@ class Session {
           this.queue.shift(); this.persistSoon();
           continue;
         }
-        const rule = this.guard.canSendTo(m.to, m.text);
+        const rule = this.ruleFor(m.to, m.text);
         if (!rule.ok) {
           log.info({ school: this.schoolId, to: m.to, reason: rule.reason }, 'message skipped to protect the number');
           this.queue.shift(); this.persistSoon();
           continue;
         }
+        // Two numbers draw from ONE queue: take the message out now so the other number can never send it too.
+        // (One number keeps the old behaviour: the message stays in the queue until it is really sent.)
+        const claimed = !!this.peer;
+        if (claimed) { this.queue.shift(); this.inflight = m; }
 
         // keep a natural gap after the previous message, even if that one was a direct send
         const since = Date.now() - this.lastSendAt;
@@ -398,11 +457,19 @@ class Session {
           } else {
             log.info({ to: m.to }, 'number is not on WhatsApp, skipped');
           }
-          this.queue.shift();
+          if (!claimed) this.queue.shift();
+          this.inflight = null;
         } catch (e) {
           log.warn({ e: e.message }, 'send failed');
-          if (this.state !== 'connected') break; // link dropped mid-send: keep the message, retry after reconnect
-          this.queue.shift(); // do not loop forever on a bad message
+          if (this.state !== 'connected') {            // link dropped mid-send: keep the message, retry after reconnect
+            if (claimed) this.queue.unshift(m);
+            this.inflight = null;
+            this.persistSoon();
+            if (this.peer) this.peer.pump();           // ...or let the other number send it meanwhile
+            break;
+          }
+          if (!claimed) this.queue.shift(); // do not loop forever on a bad message
+          this.inflight = null;
           this.guard.recordFailure();
         }
         this.persistSoon();
@@ -437,20 +504,53 @@ class Session {
     clearTimeout(this.retryTimer);
     clearTimeout(this.wakeTimer);
     clearTimeout(this.saveTimer); this.saveTimer = null;
-    this.queue = [];
+    this.dropQueueIfAlone();
     try { await this.sock?.logout(); } catch { /* already closed */ }
     this.killSocket();
     fs.rmSync(this.dir, { recursive: true, force: true });
     this.guard = new SendGuard(cfg.guard, {});
     this.state = 'disconnected'; this.me = null; this.qr = null; this.pairingCode = null;
+    this.linked = false; this.downAt = 0;
+    if (this.peer) { if (this.queue.length) this.persist(); this.peer.pump(); }   // the other number keeps / takes over the waiting messages
   }
 }
 
 function getSession(schoolId, create = false) {
   const id = safeId(schoolId);
   if (!id) return null;
-  if (!sessions.has(id) && create) sessions.set(id, new Session(id));
+  if (!sessions.has(id) && create) {
+    sessions.set(id, new Session(id));
+    pairUp(baseId(id));
+  }
   return sessions.get(id) || null;
+}
+
+/** Joins a school's two numbers so they share ONE queue. Does nothing for a school with a single number. */
+function pairUp(base) {
+  const sec = sessions.get(base + SEC);
+  if (!sec) return;
+  let pri = sessions.get(base);
+  if (!pri) { pri = new Session(base); sessions.set(base, pri); }
+  if (pri.peer === sec) return;
+  const seen = new Set(pri.queue.map((m) => m.to + '\n' + m.text));
+  for (const m of sec.queue) if (!seen.has(m.to + '\n' + m.text)) pri.queue.push(m);   // anything saved by the second number earlier
+  sec.queue = pri.queue;                                                                // from now on: one shared array
+  pri.peer = sec; sec.peer = pri;
+  if (fs.existsSync(pri.dir)) fs.rmSync(path.join(sec.dir, 'queue.json'), { force: true }); // stale copy would resend after a restart
+  pri.persistSoon();
+}
+
+/** Which of a school's numbers takes a new /send request: WhatsApp 1, until its daily limit is reached; then WhatsApp 2. */
+function pickFront(schoolId) {
+  const base = baseId(safeId(schoolId));
+  const p = sessions.get(base) || null;
+  const s = sessions.get(base + SEC) || null;
+  const pOk = !!p && p.canQueue(), sOk = !!s && s.canQueue();
+  if (!pOk && !sOk) return null;
+  if (!sOk) return p;
+  if (!pOk) return s;
+  if (p.state === 'connected') { const c = p.guard.check(); return !c.ok && c.reason === 'daily_limit' ? s : p; }
+  return s.mayWork() ? s : p;   // number 1 is only reconnecting: number 2 serves once number 1 has been offline for 2+ minutes
 }
 
 // ───────────────────────────── HTTP API ─────────────────────────────
@@ -498,7 +598,9 @@ app.post('/sessions/:schoolId/logout', async (req, res) => {
 // The school's own daily sending limit from Settings. 0 / null = no daily limit.
 // body: { dailyLimit: 150 }   (null / 0 = no daily limit)
 app.put('/sessions/:schoolId/limits', (req, res) => {
-  const s = getSession(req.params.schoolId, true);
+  const second = safeId(req.params.schoolId).endsWith(SEC);
+  const s = getSession(req.params.schoolId, !second);   // never create a second number just to set a limit
+  if (!s && second) return res.json({ schoolId: safeId(req.params.schoolId), state: 'disconnected', connected: false });   // no second number linked: nothing to limit
   if (!s) return res.status(400).json({ error: 'bad schoolId' });
   s.guard.setUserLimit(req.body?.dailyLimit);
   s.persistSoon();
@@ -509,13 +611,16 @@ app.put('/sessions/:schoolId/limits', (req, res) => {
 // A single message (nothing waiting, not right behind another one) is sent immediately.
 // Bulk requests (2+ messages), `bulk: true`, or messages in a row are QUEUED and delivered at a safe pace.
 app.post('/sessions/:schoolId/send', async (req, res) => {
-  const s = getSession(req.params.schoolId);
+  const s = pickFront(req.params.schoolId);   // WhatsApp 1, or WhatsApp 2 once number 1 has reached its daily limit
   if (!s || !s.canQueue()) return res.status(409).json({ error: 'whatsapp not connected' });
   const items = Array.isArray(req.body?.messages) ? req.body.messages : [];
   if (!items.length || items.length > cfg.maxPerRequest) {
     return res.status(400).json({ error: `1..${cfg.maxPerRequest} messages required per request` });
   }
-  if (req.body?.dailyLimit !== undefined) s.guard.setUserLimit(req.body.dailyLimit);
+  if (req.body?.dailyLimit !== undefined) {
+    s.guard.setUserLimit(req.body.dailyLimit);
+    if (s.peer) s.peer.guard.setUserLimit(req.body.dailyLimit);   // the same limit applies to each of the school's numbers
+  }
   const bulk = req.body?.bulk === true;
   if (!s.canSendDirect(items, bulk) && s.queue.length + items.length > cfg.maxQueue) {
     return res.status(429).set('Retry-After', '600').json({
@@ -523,7 +628,7 @@ app.post('/sessions/:schoolId/send', async (req, res) => {
     });
   }
   const { mode, results } = await s.submit(items, req.body?.country, bulk);
-  res.json({ mode, results, queued: s.queue.length, etaMinutes: s.guard.etaMinutes(s.queue.length, cfg.minDelay, cfg.maxDelay) });
+  res.json({ mode, via: s.isSecondary ? 2 : 1, results, queued: s.queue.length, etaMinutes: s.guard.etaMinutes(s.queue.length, cfg.minDelay, cfg.maxDelay) });
 });
 
 // A stray rejection inside Baileys must never kill the whole process: a crash drops EVERY school's
