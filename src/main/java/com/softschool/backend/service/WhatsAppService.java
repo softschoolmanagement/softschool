@@ -4,16 +4,19 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.softschool.backend.model.Attendance;
 import com.softschool.backend.model.Finance;
+import com.softschool.backend.model.School;
 import com.softschool.backend.model.SchoolSettings;
 import com.softschool.backend.model.Student;
 import com.softschool.backend.model.WhatsAppConfig;
 import com.softschool.backend.model.WhatsAppLog;
 import com.softschool.backend.repository.AttendanceRepository;
 import com.softschool.backend.repository.FinanceRepository;
+import com.softschool.backend.repository.SchoolRepository;
 import com.softschool.backend.repository.SchoolSettingsRepository;
 import com.softschool.backend.repository.StudentRepository;
 import com.softschool.backend.repository.WhatsAppConfigRepository;
 import com.softschool.backend.repository.WhatsAppLogRepository;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,7 +35,10 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -51,6 +57,11 @@ public class WhatsAppService {
     @Value("${whatsapp.service-url:http://127.0.0.1:3001}") private String serviceUrl;
     @Value("${whatsapp.api-key:}") private String apiKey;
     @Value("${whatsapp.default-country-code:92}") private String countryCode;
+    // How long an absent alert / fee-voucher alert waits for the child's brothers and sisters, so a parent gets ONE message.
+    @Value("${whatsapp.sibling-absent-wait-minutes:15}") private int siblingAbsentWaitMin;        // quiet time after the last sibling was marked absent
+    @Value("${whatsapp.sibling-absent-max-wait-minutes:60}") private int siblingAbsentMaxWaitMin; // never wait longer than this in total
+    @Value("${whatsapp.sibling-voucher-wait-seconds:120}") private int siblingVoucherWaitSec;
+    @Value("${whatsapp.sibling-voucher-max-wait-seconds:900}") private int siblingVoucherMaxWaitSec;
 
     @Autowired private WhatsAppConfigRepository configRepo;
     @Autowired private WhatsAppLogRepository logRepo;
@@ -59,6 +70,7 @@ public class WhatsAppService {
     @Autowired private FinanceRepository financeRepository;
     @Autowired private AttendanceRepository attendanceRepository;
     @Autowired private PlanEnforcementService planEnforcement;
+    @Autowired private SchoolRepository schoolRepository;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -115,7 +127,77 @@ public class WhatsAppService {
         submitFor(schoolId, () -> {
             try { logout(schoolId); }
             catch (Exception ignored) { /* nothing was linked, or the gateway is down */ }
+            try { logoutSecond(schoolId); }
+            catch (Exception ignored) { /* no second number, or the gateway is down */ }
         });
+    }
+
+    // ─────────────── DUAL WHATSAPP (two numbers for large schools) ───────────────
+    /** Schools with MORE than this many active students may link a second WhatsApp number automatically. */
+    public static final int DUAL_STUDENT_THRESHOLD = 500;
+    /** The gateway keeps a school's second number under this suffix (see whatsapp-service/server.js). */
+    private static final String SECOND = "__w2";
+
+    private static String secondId(String schoolId) { return schoolId + SECOND; }
+
+    /**
+     * True when this school may use two WhatsApp numbers: it has more than 500 active students, OR the super admin
+     * ticked "Dual WhatsApp" for it (School.whatsappDual). The Settings screen only shows the second number then.
+     */
+    public boolean isDualAllowed(String schoolId) {
+        if (schoolId == null || schoolId.isBlank()) return false;
+        School sc = schoolRepository.findBySchoolId(schoolId).orElse(null);
+        if (sc == null) return false;
+        if (Boolean.TRUE.equals(sc.getWhatsappDual())) return true;
+        return studentRepository.countActiveBySchoolId(schoolId) > DUAL_STUDENT_THRESHOLD;
+    }
+
+    /** Status of the school's second number (same shape as status()). Never throws. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> statusSecond(String schoolId) {
+        if (!isConfigured()) return Map.of("state", "not_configured", "connected", false, "slot", 2);
+        try {
+            return http().get().uri("/sessions/{id}/status", secondId(schoolId)).retrieve().body(Map.class);
+        } catch (Exception e) {
+            return Map.of("state", "service_down", "connected", false, "slot", 2);
+        }
+    }
+
+    /** Starts linking the second number (QR, or the 8-character code when a phone number is given). */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> connectSecond(String schoolId, String phone) {
+        Map<String, Object> body = new HashMap<>();
+        if (phone != null && !phone.isBlank()) { body.put("phone", phone); body.put("country", countryCode); }
+        return http().post().uri("/sessions/{id}/connect", secondId(schoolId))
+                .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(Map.class);
+    }
+
+    public void logoutSecond(String schoolId) {
+        http().post().uri("/sessions/{id}/logout", secondId(schoolId)).retrieve().toBodilessEntity();
+    }
+
+    /** Super admin changed the "Dual WhatsApp" switch / the plan: unlink the second number if the school may no longer have one. */
+    public void dualSettingChanged(String schoolId) {
+        if (!isConfigured() || schoolId == null || isDualAllowed(schoolId)) return;
+        submitFor(schoolId, () -> {
+            try { logoutSecond(schoolId); }
+            catch (Exception ignored) { /* nothing was linked, or the gateway is down */ }
+        });
+    }
+
+    /**
+     * What the Settings screen needs about the second number: {allowed:false} for a normal school, or
+     * {allowed:true, threshold:500, second:{...gateway status...}}.
+     */
+    public Map<String, Object> dualInfo(String schoolId) {
+        Map<String, Object> out = new HashMap<>();
+        boolean allowed = isDualAllowed(schoolId);
+        out.put("allowed", allowed);
+        if (allowed) {
+            out.put("threshold", DUAL_STUDENT_THRESHOLD);
+            out.put("second", statusSecond(schoolId));
+        }
+        return out;
     }
 
     // ─────────────── config ───────────────
@@ -159,6 +241,11 @@ public class WhatsAppService {
             body.put("dailyLimit", dailyLimit == null ? 0 : dailyLimit);
             http().put().uri("/sessions/{id}/limits", schoolId).contentType(MediaType.APPLICATION_JSON)
                     .body(body).retrieve().toBodilessEntity();
+            // the same limit applies to each of the school's numbers (a no-op when there is no second number)
+            if (isDualAllowed(schoolId)) {
+                http().put().uri("/sessions/{id}/limits", secondId(schoolId)).contentType(MediaType.APPLICATION_JSON)
+                        .body(body).retrieve().toBodilessEntity();
+            }
         } catch (Exception e) { log.warn("WhatsApp limit not pushed for {}: {}", schoolId, e.getMessage()); }
     }
 
@@ -210,7 +297,9 @@ public class WhatsAppService {
     }
 
     /** A message that was handed to the gateway and must be logged (dedupe) once the gateway accepted it. */
-    private record Pending(String key, String kind, String regNo, String phone) { }
+    private record Pending(String key, String kind, String regNo, String phone, List<Pending> also) {
+        Pending(String key, String kind, String regNo, String phone) { this(key, kind, regNo, phone, List.of()); }
+    }
 
     /**
      * Sends many messages as ONE bulk request per 500 (so the gateway queues them and paces them), and logs
@@ -229,7 +318,12 @@ public class WhatsAppService {
             for (int k = i; k < end && (k - i) < res.size(); k++) {
                 Map<String, Object> r = res.get(k - i);
                 Pending p = pend.get(k);
-                if (accepted(r)) { record(schoolId, p.key(), p.kind(), p.regNo(), p.phone()); ok++; }
+                if (accepted(r)) {
+                    record(schoolId, p.key(), p.kind(), p.regNo(), p.phone());
+                    // one message told the parent about several children: every child is logged as told
+                    for (Pending x : p.also()) record(schoolId, x.key(), x.kind(), x.regNo(), x.phone());
+                    ok++;
+                }
                 else {
                     bad++;
                     if (reason == null && r != null) reason = String.valueOf(r.get("reason"));
@@ -255,7 +349,8 @@ public class WhatsAppService {
                 String school = schoolName(schoolId);
                 List<Map<String, String>> msgs = new ArrayList<>();
                 List<Pending> pend = new ArrayList<>();
-                int absent = 0, notToday = 0, logged = 0, noNumber = 0;
+                int absent = 0, notToday = 0, logged = 0, noNumber = 0, held = 0;
+                Set<String> heldGroups = new LinkedHashSet<>();
                 for (Attendance a : copy) {
                     if (a == null || a.getMemberId() == null || a.getDate() == null) continue;
                     if (!"STUDENT".equalsIgnoreCase(a.getMemberType())) continue;
@@ -267,13 +362,24 @@ public class WhatsAppService {
                     Student st = studentRepository.findByRegNoAndSchoolId(a.getMemberId(), schoolId).orElse(null);
                     String phone = phoneOf(st);
                     if (phone == null) { noNumber++; continue; }
+                    // A child with brothers / sisters at the school: wait a little for the siblings' attendance, so the
+                    // parent gets ONE message for everyone absent today. No siblings: sent right away, exactly as before.
+                    List<Kid> sibs = siblingsOf(schoolId, st.getRegNo());
+                    if (sibs.size() > 1) {
+                        heldGroups.add(holdForSiblings("abs", schoolId, today.toString(), phone, sibs, st.getRegNo(), null, null,
+                                siblingAbsentWaitMin * 60_000L, siblingAbsentMaxWaitMin * 60_000L));
+                        held++;
+                        continue;
+                    }
                     String text = render(cfg.getAbsentTemplate(), WhatsAppConfig.DEFAULT_ABSENT, st, school,
                             Map.of("date", today.format(DAY)));
                     msgs.add(Map.of("to", phone, "text", text));
                     pend.add(new Pending(key, "ABSENT", st.getRegNo(), phone));
                 }
-                log.info("WhatsApp absent alerts for {}: absent today={}, to send={}, already sent earlier={}, no valid WhatsApp number={}, marked for another date={} (today is {})",
-                        schoolId, absent, msgs.size(), logged, noNumber, notToday, today);
+                log.info("WhatsApp absent alerts for {}: absent today={}, to send={}, waiting for siblings={}, already sent earlier={}, no valid WhatsApp number={}, marked for another date={} (today is {})",
+                        schoolId, absent, msgs.size(), held, logged, noNumber, notToday, today);
+                // every absent child of this save is registered now: a family whose children all have attendance marked is complete
+                for (String gk : heldGroups) if (familyAttendanceComplete(gk)) flushGroup(gk);
                 // one absent student = one request (sent immediately); a whole class = one bulk request (queued, paced)
                 if (!msgs.isEmpty()) sendBatch(schoolId, msgs, pend);
             } catch (Exception e) { log.warn("notifyAbsent failed: {}", e.getMessage()); }
@@ -283,6 +389,9 @@ public class WhatsAppService {
     /**
      * Called when a fee voucher is generated. One message per student per month, ever (re-generating or
      * editing the voucher never re-sends). Runs in the background so it can never fail voucher generation.
+     * - A student whose fee is kept at 0 has nothing to pay: no message.
+     * - A student with brothers / sisters: the alert waits a moment for the siblings' vouchers, then the parent gets
+     *   ONE message listing every child's fee (see sendVoucherGroup). No siblings: one message, exactly as before.
      */
     public void notifyVoucher(String schoolId, String regNo, String monthKey, double total, double remaining) {
         if (!isConfigured() || schoolId == null || regNo == null) return;
@@ -296,21 +405,124 @@ public class WhatsAppService {
                 Student st = studentRepository.findByRegNoAndSchoolId(regNo, schoolId).orElse(null);
                 String phone = phoneOf(st);
                 if (phone == null) return;
-                waitForLedger(schoolId, regNo, monthKey);
-                Map<String, String> extra = new HashMap<>(Map.of(
-                        "amount", money(total), "balance", money(remaining),
-                        "month", monthLabel(monthKey), "duedate", dueDate(schoolId, monthKey).format(DAY)));
-                extra.putAll(feeCodes(schoolId, st, monthKey, total, remaining));
-                String text = render(cfg.getVoucherTemplate(), WhatsAppConfig.DEFAULT_VOUCHER, st, schoolName(schoolId), extra);
-                // fee generation sends one voucher per student: always go through the school's own paced queue (8-16 s random gaps)
-                List<Map<String, Object>> res = sendRaw(schoolId, List.of(Map.of("to", phone, "text", text)), true);
-                if (res != null && !res.isEmpty() && accepted(res.get(0))) {
-                    record(schoolId, key, "VOUCHER", regNo, phone);
-                } else {
-                    log.info("WhatsApp voucher for {} not accepted: {}", regNo, res == null || res.isEmpty() ? "gateway unavailable" : res.get(0).get("reason"));
+                if (total <= 0.01) {        // fee kept at 0: no voucher alert (and no reminder later)
+                    log.info("WhatsApp voucher for {} skipped: fee is 0", regNo);
+                    return;
                 }
+                List<Kid> sibs = siblingsOf(schoolId, regNo);
+                if (sibs.size() > 1) {
+                    // siblings whose voucher is still to come (not yet told, fee not 0): the message goes out once all of them are in,
+                    // or after a short quiet time / the longest wait, whichever comes first
+                    Set<String> mustHave = new HashSet<>();
+                    for (Kid k : sibs) {
+                        if (!k.regNo().equals(regNo)
+                                && (logRepo.existsBySchoolIdAndDedupeKey(schoolId, "vch:" + k.regNo() + ":" + monthKey)
+                                    || hasZeroFeeLedger(schoolId, k.regNo(), monthKey))) continue;
+                        mustHave.add(k.regNo());
+                    }
+                    holdForSiblings("vch", schoolId, monthKey, phone, sibs, regNo, new double[]{total, remaining}, mustHave,
+                            siblingVoucherWaitSec * 1000L, siblingVoucherMaxWaitSec * 1000L);
+                    return;
+                }
+                sendVoucherAlone(cfg, schoolId, st, monthKey, total, remaining, phone, key);
             } catch (Exception e) { log.warn("notifyVoucher failed: {}", e.getMessage()); }
         });
+    }
+
+    /** One child, one voucher message (the original behaviour, unchanged). */
+    private void sendVoucherAlone(WhatsAppConfig cfg, String schoolId, Student st, String monthKey,
+                                  double total, double remaining, String phone, String key) {
+        waitForLedger(schoolId, st.getRegNo(), monthKey);
+        String text = voucherText(cfg, schoolId, st, monthKey, total, remaining);
+        // fee generation sends one voucher per student: always go through the school's own paced queue (8-16 s random gaps)
+        List<Map<String, Object>> res = sendRaw(schoolId, List.of(Map.of("to", phone, "text", text)), true);
+        if (res != null && !res.isEmpty() && accepted(res.get(0))) {
+            record(schoolId, key, "VOUCHER", st.getRegNo(), phone);
+        } else {
+            log.info("WhatsApp voucher for {} not accepted: {}", st.getRegNo(), res == null || res.isEmpty() ? "gateway unavailable" : res.get(0).get("reason"));
+        }
+    }
+
+    private String voucherText(WhatsAppConfig cfg, String schoolId, Student st, String monthKey, double total, double remaining) {
+        Map<String, String> extra = new HashMap<>(Map.of(
+                "amount", money(total), "balance", money(remaining),
+                "month", monthLabel(monthKey), "duedate", dueDate(schoolId, monthKey).format(DAY)));
+        extra.putAll(feeCodes(schoolId, st, monthKey, total, remaining));
+        return render(cfg.getVoucherTemplate(), WhatsAppConfig.DEFAULT_VOUCHER, st, schoolName(schoolId), extra);
+    }
+
+    /** The waiting time is over (or every sibling's voucher is in): ONE message for all the children, a parent's single alert. */
+    private void sendVoucherGroup(PendingGroup g) {
+        String schoolId = g.schoolId, monthKey = g.when;
+        WhatsAppConfig cfg = configRepo.findBySchoolId(schoolId).orElse(null);
+        if (cfg == null || !cfg.wantsVoucher() || isBanned(schoolId)) return;
+        List<Student> kids = new ArrayList<>();
+        Map<String, double[]> fee = new HashMap<>();
+        for (String reg : g.regNos) {
+            if (logRepo.existsBySchoolIdAndDedupeKey(schoolId, "vch:" + reg + ":" + monthKey)) continue;   // this child was already told
+            Student st = studentRepository.findByRegNoAndSchoolId(reg, schoolId).orElse(null);
+            if (st == null) continue;
+            waitForLedger(schoolId, reg, monthKey);
+            Finance f = financeRepository.findByRegNoAndMonthKeyAndRecordTypeAndSchoolId(
+                    reg, monthKey, Finance.TYPE_STUDENT_FEE, schoolId).orElse(null);
+            double[] told = g.fees.get(reg);
+            double net = f != null ? nz(f.getNetPayable()) : (told == null ? 0.0 : told[0]);
+            double rem = f != null ? remainingOf(f) : (told == null ? 0.0 : told[1]);
+            if (net <= 0.01) continue;                       // fee kept at 0: this child is left out
+            kids.add(st);
+            fee.put(reg, new double[]{net, rem});
+        }
+        if (kids.isEmpty()) return;
+        sortKids(kids);
+        String phone = g.phone;
+        String text;
+        if (kids.size() == 1) {                              // the other children had nothing to pay (or were already told)
+            Student st = kids.get(0);
+            double[] v = fee.get(st.getRegNo());
+            text = voucherText(cfg, schoolId, st, monthKey, v[0], v[1]);
+        } else {
+            double sumNet = 0, sumRem = 0;
+            for (Student k : kids) { sumNet += fee.get(k.getRegNo())[0]; sumRem += fee.get(k.getRegNo())[1]; }
+            Map<String, String> extra = new HashMap<>();
+            extra.put("amount", money(sumNet)); extra.put("balance", money(sumRem));
+            extra.put("month", monthLabel(monthKey)); extra.put("duedate", dueDate(schoolId, monthKey).format(DAY));
+            extra.put("feeMonth", monthLabel(monthKey)); extra.put("dueDate", dueDate(schoolId, monthKey).format(DAY));
+            text = renderFamily(cfg.getVoucherFamilyTemplate(), WhatsAppConfig.DEFAULT_VOUCHER_FAMILY, schoolName(schoolId), kids, extra,
+                    k -> "• " + childLabel(k) + ": Total Rs. " + money(fee.get(k.getRegNo())[0]) + ", Payable Rs. " + money(fee.get(k.getRegNo())[1]));
+        }
+        List<Pending> all = new ArrayList<>();
+        for (Student k : kids) all.add(new Pending("vch:" + k.getRegNo() + ":" + monthKey, "VOUCHER", k.getRegNo(), phone));
+        sendBatch(schoolId, List.of(Map.of("to", phone, "text", text)),
+                List.of(new Pending(all.get(0).key(), "VOUCHER", all.get(0).regNo(), phone, all.subList(1, all.size()))));
+    }
+
+    /** The one message for the children of one family who were marked absent today (or only one, then the normal single alert). */
+    private void sendAbsentGroup(PendingGroup g) {
+        String schoolId = g.schoolId;
+        WhatsAppConfig cfg = configRepo.findBySchoolId(schoolId).orElse(null);
+        if (cfg == null || !cfg.wantsAbsent() || isBanned(schoolId)) return;
+        LocalDate date = LocalDate.parse(g.when);
+        List<Student> kids = new ArrayList<>();
+        for (String reg : g.regNos) {
+            if (logRepo.existsBySchoolIdAndDedupeKey(schoolId, "abs:" + date + ":" + reg)) continue;
+            // the teacher may have corrected the mark while we waited: only children who are STILL absent are told
+            Attendance a = attendanceRepository.findByMemberIdAndDateAndSchoolId(reg, date, schoolId).orElse(null);
+            if (a == null || !"absent".equals(ParentUtil.normalizeAttendance(a.getStatus()))) continue;
+            Student st = studentRepository.findByRegNoAndSchoolId(reg, schoolId).orElse(null);
+            if (st != null) kids.add(st);
+        }
+        if (kids.isEmpty()) return;
+        sortKids(kids);
+        String phone = g.phone, school = schoolName(schoolId);
+        Map<String, String> extra = Map.of("date", date.format(DAY));
+        String text = kids.size() == 1
+                ? render(cfg.getAbsentTemplate(), WhatsAppConfig.DEFAULT_ABSENT, kids.get(0), school, extra)   // only one is absent: the usual alert
+                : renderFamily(cfg.getAbsentFamilyTemplate(), WhatsAppConfig.DEFAULT_ABSENT_FAMILY, school, kids, extra,
+                        k -> "• " + childLabel(k));
+        List<Pending> all = new ArrayList<>();
+        for (Student k : kids) all.add(new Pending("abs:" + date + ":" + k.getRegNo(), "ABSENT", k.getRegNo(), phone));
+        sendBatch(schoolId, List.of(Map.of("to", phone, "text", text)),
+                List.of(new Pending(all.get(0).key(), "ABSENT", all.get(0).regNo(), phone, all.subList(1, all.size()))));
     }
 
     /**
@@ -384,8 +596,9 @@ public class WhatsAppService {
             JsonNode n = objectMapper.readTree(v.getPayloadJson());
             if (n.hasNonNull("studentId")) regNos.add(n.get("studentId").asText());
         }
-        List<Map<String, String>> msgs = new ArrayList<>();
-        List<Pending> pend = new ArrayList<>();
+        // children who still owe (fee 0 and fully paid children are left out), grouped by family
+        record Owing(String regNo, Student st, String phone, double remaining, String key) { }
+        Map<String, List<Owing>> groups = new LinkedHashMap<>();
         for (String regNo : regNos) {
             Finance master = financeRepository.findByRegNoAndMonthKeyAndRecordTypeAndSchoolId(
                     regNo, monthKey, Finance.TYPE_STUDENT_FEE, schoolId).orElse(null);
@@ -393,6 +606,7 @@ public class WhatsAppService {
             double net = master.getNetPayable() == null ? 0.0 : master.getNetPayable();
             double paid = master.getPaidAmount() == null ? 0.0 : master.getPaidAmount();
             double remaining = master.getRemainingBalance() == null ? Math.max(0.0, net - paid) : master.getRemainingBalance();
+            if (net <= 0.01) continue;                                         // fee kept at 0: no reminder
             if (remaining <= 0.01) continue;                                   // already paid: no reminder
             String key = "rem:" + regNo + ":" + monthKey + keySuffix;          // once per student, per month, per reminder day
             if (logRepo.existsBySchoolIdAndDedupeKey(schoolId, key)) continue;
@@ -400,12 +614,42 @@ public class WhatsAppService {
             if (st == null || (st.getStatus() != null && !"active".equalsIgnoreCase(st.getStatus()))) continue;
             String phone = phoneOf(st);
             if (phone == null) continue;
-            Map<String, String> extra = new HashMap<>(Map.of(
-                    "balance", money(remaining), "month", monthLabel(monthKey), "duedate", dueText));
-            extra.putAll(feeCodes(schoolId, st, monthKey, null, remaining));
-            String text = render(cfg.getReminderTemplate(), WhatsAppConfig.DEFAULT_REMINDER, st, school, extra);
-            msgs.add(Map.of("to", phone, "text", text));
-            pend.add(new Pending(key, "REMINDER", regNo, phone));
+            List<Kid> sibs = siblingsOf(schoolId, regNo);
+            String group = sibs.size() > 1 ? "fam|" + phone + "|" + minReg(sibs) : "solo|" + regNo;
+            groups.computeIfAbsent(group, x -> new ArrayList<>()).add(new Owing(regNo, st, phone, remaining, key));
+        }
+        List<Map<String, String>> msgs = new ArrayList<>();
+        List<Pending> pend = new ArrayList<>();
+        for (List<Owing> fam : groups.values()) {
+            Owing first = fam.get(0);
+            Map<String, String> extra = new HashMap<>();
+            extra.put("month", monthLabel(monthKey)); extra.put("duedate", dueText);
+            String text;
+            if (fam.size() == 1) {                                             // one child owes: the usual reminder
+                extra.put("balance", money(first.remaining()));
+                extra.putAll(feeCodes(schoolId, first.st(), monthKey, null, first.remaining()));
+                text = render(cfg.getReminderTemplate(), WhatsAppConfig.DEFAULT_REMINDER, first.st(), school, extra);
+            } else {                                                           // ONE reminder for all the children who owe
+                fam.sort((x, y) -> {
+                    int c = CLASS_ORDER.compare(x.st().getStudentClass() == null ? "" : x.st().getStudentClass().trim(),
+                                                y.st().getStudentClass() == null ? "" : y.st().getStudentClass().trim());
+                    return c != 0 ? c : String.CASE_INSENSITIVE_ORDER.compare(
+                            x.st().getFullName() == null ? "" : x.st().getFullName(), y.st().getFullName() == null ? "" : y.st().getFullName());
+                });
+                Map<String, Double> rem = new HashMap<>();
+                double total = 0;
+                List<Student> kids = new ArrayList<>();
+                for (Owing o : fam) { kids.add(o.st()); rem.put(o.regNo(), o.remaining()); total += o.remaining(); }
+                extra.put("balance", money(total));
+                extra.put("feeMonth", monthLabel(monthKey)); extra.put("dueDate", dueText);
+                text = renderFamily(cfg.getReminderFamilyTemplate(), WhatsAppConfig.DEFAULT_REMINDER_FAMILY, school, kids, extra,
+                        k -> "• " + childLabel(k) + ": Rs. " + money(rem.get(k.getRegNo())) + " pending");
+            }
+            first = fam.get(0);
+            List<Pending> also = new ArrayList<>();
+            for (int i = 1; i < fam.size(); i++) also.add(new Pending(fam.get(i).key(), "REMINDER", fam.get(i).regNo(), fam.get(i).phone()));
+            msgs.add(Map.of("to", first.phone(), "text", text));
+            pend.add(new Pending(first.key(), "REMINDER", first.regNo(), first.phone(), also));
         }
         if (!msgs.isEmpty()) sendBatch(schoolId, msgs, pend);   // all reminders of this month = one bulk request
     }
@@ -561,6 +805,208 @@ public class WhatsAppService {
         out.put("etaMinutes", Math.max(1, (int) Math.ceil(res.accepted() * 15 / 60.0)));
         out.put("quietNow", false);
         return out;
+    }
+
+    // ─────────────── families (brothers / sisters) ───────────────
+    /*
+     * Children are of one family when they share a sibling group (Student.siblingGroupId, set by "Mark as Sibling" or
+     * the automatic father-CNIC link) OR the same guardian name (the same rule the Family Voucher print uses), AND the
+     * same WhatsApp number, because the message goes to that number. Only active students count.
+     */
+    private record Kid(String regNo, String name, String cls, String section, String guardianKey, String groupId,
+                       String phone, boolean active) { }
+
+    private record FamilyIndex(long builtAt, Map<String, Kid> byReg, Map<String, List<Kid>> byGuardian, Map<String, List<Kid>> byGroup) { }
+
+    private final Map<String, FamilyIndex> familyCache = new ConcurrentHashMap<>();
+    private static final long FAMILY_CACHE_MS = 30_000;   // a whole-school voucher run asks hundreds of times: one query per 30 s
+
+    private static String guardianKey(String g) {
+        if (g == null) return null;
+        String n = g.trim().toLowerCase(Locale.ROOT);
+        return n.isEmpty() || n.equals("-") || n.equals("n/a") || n.equals("na") ? null : n;
+    }
+
+    private FamilyIndex familyIndex(String schoolId, boolean fresh) {
+        FamilyIndex fi = familyCache.get(schoolId);
+        if (!fresh && fi != null && System.currentTimeMillis() - fi.builtAt() < FAMILY_CACHE_MS) return fi;
+        Map<String, Kid> byReg = new HashMap<>();
+        Map<String, List<Kid>> byGuardian = new HashMap<>(), byGroup = new HashMap<>();
+        for (Object[] r : studentRepository.findFamilyRowsBySchoolId(schoolId)) {
+            if (r[0] == null) continue;
+            String status = r[7] == null ? null : String.valueOf(r[7]);
+            boolean active = status == null || "active".equalsIgnoreCase(status);
+            String group = r[5] == null || String.valueOf(r[5]).isBlank() ? null : String.valueOf(r[5]).trim();
+            Kid k = new Kid(String.valueOf(r[0]), r[1] == null ? "" : String.valueOf(r[1]), r[2] == null ? "" : String.valueOf(r[2]),
+                    r[3] == null ? "" : String.valueOf(r[3]), guardianKey(r[4] == null ? null : String.valueOf(r[4])), group,
+                    r[6] == null ? null : digits(String.valueOf(r[6])), active);
+            byReg.put(k.regNo(), k);
+            if (k.guardianKey() != null) byGuardian.computeIfAbsent(k.guardianKey(), x -> new ArrayList<>()).add(k);
+            if (k.groupId() != null) byGroup.computeIfAbsent(k.groupId(), x -> new ArrayList<>()).add(k);
+        }
+        fi = new FamilyIndex(System.currentTimeMillis(), byReg, byGuardian, byGroup);
+        familyCache.put(schoolId, fi);
+        return fi;
+    }
+
+    /** The child plus the brothers / sisters who share the same WhatsApp number (just the child when there are none). */
+    private List<Kid> siblingsOf(String schoolId, String regNo) {
+        FamilyIndex fi = familyIndex(schoolId, false);
+        Kid me = fi.byReg().get(regNo);
+        if (me == null) { fi = familyIndex(schoolId, true); me = fi.byReg().get(regNo); }   // added a moment ago
+        if (me == null) return List.of();
+        if (!me.active() || me.phone() == null) return List.of(me);
+        Map<String, Kid> out = new LinkedHashMap<>();
+        out.put(me.regNo(), me);
+        List<Kid> pool = new ArrayList<>();
+        if (me.groupId() != null) pool.addAll(fi.byGroup().getOrDefault(me.groupId(), List.of()));
+        if (me.guardianKey() != null) pool.addAll(fi.byGuardian().getOrDefault(me.guardianKey(), List.of()));
+        for (Kid k : pool) if (k.active() && me.phone().equals(k.phone())) out.putIfAbsent(k.regNo(), k);
+        List<Kid> l = new ArrayList<>(out.values());
+        l.sort((a, b) -> {
+            int c = CLASS_ORDER.compare(a.cls() == null ? "" : a.cls().trim(), b.cls() == null ? "" : b.cls().trim());
+            return c != 0 ? c : String.CASE_INSENSITIVE_ORDER.compare(a.name(), b.name());
+        });
+        return l;
+    }
+
+    private static String minReg(List<Kid> l) {
+        String m = "";
+        for (Kid k : l) if (m.isEmpty() || k.regNo().compareTo(m) < 0) m = k.regNo();
+        return m;
+    }
+
+    private boolean hasZeroFeeLedger(String schoolId, String regNo, String monthKey) {
+        Finance f = financeRepository.findByRegNoAndMonthKeyAndRecordTypeAndSchoolId(
+                regNo, monthKey, Finance.TYPE_STUDENT_FEE, schoolId).orElse(null);
+        return f != null && nz(f.getNetPayable()) <= 0.01;
+    }
+
+    // ─────────────── waiting for siblings (absent alerts, fee vouchers) ───────────────
+    /** Children of one family whose message is waiting so the parent gets ONE message. Held in memory for minutes only. */
+    private static final class PendingGroup {
+        final String schoolId, kind, when, phone;     // kind: abs | vch ; when: date (abs) or fee month (vch)
+        final long firstAt = System.currentTimeMillis();
+        final Set<String> regNos = new LinkedHashSet<>();   // children whose message is waiting
+        final Set<String> family = new LinkedHashSet<>();   // every child of the family
+        final Map<String, double[]> fees = new HashMap<>(); // vch: regNo -> {total, remaining} as reported at generation
+        ScheduledFuture<?> timer;
+        PendingGroup(String schoolId, String kind, String when, String phone) {
+            this.schoolId = schoolId; this.kind = kind; this.when = when; this.phone = phone;
+        }
+    }
+
+    private final Map<String, PendingGroup> pendingGroups = new HashMap<>();   // guarded by itself
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "whatsapp-family-wait");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /**
+     * Puts a child's alert on hold with the rest of the family. It goes out as one message when the family is complete
+     * (mustHave all in), after idleMs without news, or after maxMs in total. Returns the group key.
+     */
+    private String holdForSiblings(String kind, String schoolId, String when, String phone, List<Kid> sibs, String regNo,
+                                   double[] fee, Set<String> mustHave, long idleMs, long maxMs) {
+        String key = schoolId + "|" + kind + "|" + when + "|" + phone + "|" + minReg(sibs);
+        boolean flushNow;
+        synchronized (pendingGroups) {
+            PendingGroup g = pendingGroups.computeIfAbsent(key, k -> new PendingGroup(schoolId, kind, when, phone));
+            g.regNos.add(regNo);
+            for (Kid k : sibs) g.family.add(k.regNo());
+            if (fee != null) g.fees.put(regNo, fee);
+            long age = System.currentTimeMillis() - g.firstAt;
+            flushNow = age >= maxMs || (mustHave != null && g.regNos.containsAll(mustHave));
+            if (g.timer != null) g.timer.cancel(false);
+            g.timer = flushNow ? null
+                    : scheduler.schedule(() -> flushGroup(key), Math.max(1000L, Math.min(idleMs, maxMs - age)), TimeUnit.MILLISECONDS);
+        }
+        if (flushNow) flushGroup(key);
+        return key;
+    }
+
+    /** Absent only: true when every child of the family has today's attendance marked (so no sibling can still turn up absent). */
+    private boolean familyAttendanceComplete(String key) {
+        PendingGroup g;
+        synchronized (pendingGroups) { g = pendingGroups.get(key); }
+        if (g == null) return false;
+        LocalDate date = LocalDate.parse(g.when);
+        for (String reg : new ArrayList<>(g.family)) {
+            if (g.regNos.contains(reg)) continue;
+            if (attendanceRepository.findByMemberIdAndDateAndSchoolId(reg, date, g.schoolId).isEmpty()) return false;
+        }
+        return true;
+    }
+
+    private void flushGroup(String key) {
+        PendingGroup g;
+        synchronized (pendingGroups) {
+            g = pendingGroups.remove(key);
+            if (g != null && g.timer != null) g.timer.cancel(false);
+        }
+        if (g == null) return;
+        final PendingGroup grp = g;
+        submitFor(grp.schoolId, () -> sendGroup(grp));
+    }
+
+    private void sendGroup(PendingGroup g) {
+        try {
+            if ("abs".equals(g.kind)) sendAbsentGroup(g); else sendVoucherGroup(g);
+        } catch (Exception e) { log.warn("WhatsApp family message failed for {}: {}", g.schoolId, e.getMessage()); }
+    }
+
+    /** Server stopping: send what is still waiting now (with the siblings known so far) instead of losing it. */
+    @PreDestroy
+    void flushWaitingOnShutdown() {
+        List<PendingGroup> left;
+        synchronized (pendingGroups) { left = new ArrayList<>(pendingGroups.values()); pendingGroups.clear(); }
+        scheduler.shutdownNow();
+        for (PendingGroup g : left) sendGroup(g);
+    }
+
+    private static String childLabel(Student st) {
+        String cls = (st.getStudentClass() == null ? "" : st.getStudentClass()) + (notBlank(st.getSection()) ? "-" + st.getSection() : "");
+        return (st.getFullName() == null ? "" : st.getFullName()) + " (Class " + cls + ")";
+    }
+
+    private static void sortKids(List<Student> kids) {
+        kids.sort((a, b) -> {
+            int c = CLASS_ORDER.compare(a.getStudentClass() == null ? "" : a.getStudentClass().trim(),
+                                        b.getStudentClass() == null ? "" : b.getStudentClass().trim());
+            return c != 0 ? c : String.CASE_INSENSITIVE_ORDER.compare(
+                    a.getFullName() == null ? "" : a.getFullName(), b.getFullName() == null ? "" : b.getFullName());
+        });
+    }
+
+    /**
+     * One message for several children. Placeholders: {school} {count} {children} (one line per child, built by lineOf)
+     * {student} (names) {date} plus whatever `extra` brings ({amount} {balance} {month} {duedate}); the %[stName]% /
+     * %[grdName]% / %[feeMonth]% / %[dueDate]% codes work too. Same Urdu-safe / formatting pipeline as render().
+     */
+    private String renderFamily(String tpl, String fallback, String school, List<Student> kids, Map<String, String> extra,
+                                java.util.function.Function<Student, String> lineOf) {
+        String t = normalizeTemplate(notBlank(tpl) ? tpl : fallback);
+        StringBuilder lines = new StringBuilder(), names = new StringBuilder(), classes = new StringBuilder(), regs = new StringBuilder();
+        String guardian = "";
+        for (Student k : kids) {
+            if (lines.length() > 0) { lines.append('\n'); names.append(", "); classes.append(", "); regs.append(", "); }
+            lines.append(lineOf.apply(k));
+            names.append(k.getFullName() == null ? "" : k.getFullName());
+            classes.append((k.getStudentClass() == null ? "" : k.getStudentClass()) + (notBlank(k.getSection()) ? "-" + k.getSection() : ""));
+            regs.append(k.getRegNo() == null ? "" : k.getRegNo());
+            if (guardian.isEmpty() && notBlank(k.getGuardianName())) guardian = k.getGuardianName();
+        }
+        Map<String, String> v = new HashMap<>(extra);
+        v.put("school", school);
+        v.put("count", String.valueOf(kids.size()));
+        v.put("children", lines.toString());
+        v.put("student", names.toString());
+        v.put("class", classes.toString());
+        v.put("regno", regs.toString());
+        v.putIfAbsent("date", LocalDate.now(ZoneId.of("Asia/Karachi")).format(DAY));
+        v.put("stName", names.toString()); v.put("stClass", classes.toString()); v.put("grdName", guardian); v.put("regNo", regs.toString());
+        return applyFormatting(applyNewLines(fillCodes(fillPlaceholders(t, v), v)));
     }
 
     // ─────────────── helpers ───────────────
