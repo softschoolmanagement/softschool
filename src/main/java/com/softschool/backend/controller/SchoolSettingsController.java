@@ -47,6 +47,8 @@ public class SchoolSettingsController {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int  MAX_ADMISSION_CONFIG_CHARS = 200_000;
     private static final int  MAX_CUSTOM_FIELDS   = 50;
+    private static final int  MAX_CATEGORIES      = 15;
+    private static final java.util.regex.Pattern CATEGORY_ID = java.util.regex.Pattern.compile("^cat_[a-z0-9_]{1,40}$");
     private static final int  MAX_DROPDOWN_OPTIONS = 50;
     private static final int  MAX_LABEL_LEN  = 60;
     private static final Pattern CUSTOM_KEY = Pattern.compile("^custom_[a-z0-9_]{1,50}$");
@@ -458,6 +460,36 @@ public class SchoolSettingsController {
                     throw new IllegalArgumentException("Invalid or duplicate custom field key.");
                 }
                 checkFieldNode(f, true);
+            }
+        }
+
+        JsonNode categories = root.get("categories");
+        if (categories != null && !categories.isNull()) {
+            if (!categories.isArray()) throw new IllegalArgumentException("categories must be an array.");
+            if (categories.size() > MAX_CATEGORIES) {
+                throw new IllegalArgumentException("At most " + MAX_CATEGORIES + " categories are allowed.");
+            }
+            java.util.HashSet<String> seenCat = new java.util.HashSet<>();
+            for (JsonNode c : categories) {
+                String id = c.path("id").asText("");
+                String title = c.path("title").asText("");
+                if (!CATEGORY_ID.matcher(id).matches() || !seenCat.add(id)
+                        || title.isBlank() || title.length() > 40) {
+                    throw new IllegalArgumentException("Invalid category (name 1-40 characters, unique).");
+                }
+            }
+        }
+
+        JsonNode feeModes = root.get("feeModes");
+        if (feeModes != null && !feeModes.isNull()) {
+            if (!feeModes.isObject()) throw new IllegalArgumentException("feeModes must be an object.");
+            Iterator<Map.Entry<String, JsonNode>> fm = feeModes.fields();
+            while (fm.hasNext()) {
+                Map.Entry<String, JsonNode> e = fm.next();
+                boolean knownKey = "standardFee".equals(e.getKey()) || "netPayable".equals(e.getKey());
+                boolean knownMode = e.getValue().isTextual()
+                        && ("auto".equals(e.getValue().asText()) || "manual".equals(e.getValue().asText()));
+                if (!knownKey || !knownMode) throw new IllegalArgumentException("Invalid fee field mode.");
             }
         }
 
