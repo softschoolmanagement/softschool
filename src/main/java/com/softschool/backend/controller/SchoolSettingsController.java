@@ -60,7 +60,10 @@ public class SchoolSettingsController {
             "admissionDate", "studentClass", "section",
             "fullName", "gender", "dob", "studentBform", "orphanStatus",
             "guardianName", "guardianRole", "guardianCnic",
-            "phone1", "phone2", "permanentAddress", "mailingAddress");
+            "phone1", "phone2", "permanentAddress", "mailingAddress",
+            // Fee fields: a school can rename them or hide the ones it does not charge.
+            "standardFee", "admissionFee", "transportFee", "arrears",
+            "tuitionDiscount", "transportDiscount", "siblingDiscount", "netPayable");
 
     private final SchoolSettingsRepository repository;
     private final StudentRepository studentRepository;
