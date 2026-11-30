@@ -78,6 +78,23 @@ public class SchoolSettings {
     // the parent of each absent student gets one notice in the School Office chat.
     private Boolean dailyAbsentNotify = false;
 
+    // ── New Admission form: field configuration ──
+    // Comma-separated keys of the built-in fields switched OFF (optional), e.g. "phone2,mailingAddress".
+    // null = never saved, which the frontend reads as "every field is mandatory".
+    @Column(length = 1000)
+    private String admissionOptionalFields;
+
+    // JSON text holding the admin's edits to the admission form:
+    //   { "v":1,
+    //     "overrides": { "<builtInKey>": { "label":"", "type":"", "config":{...} } },
+    //     "custom":    [ { "key":"custom_x", "label":"", "category":"", "type":"", "required":true, "config":{...} } ],
+    //     "deleted":   [ "<builtInKey>", ... ] }
+    // "config" carries the per-type settings (dropdown options, max length, min/max, noFuture).
+    // Stored as plain text: the server validates the shape (see SchoolSettingsController)
+    // and the frontend parses it. null = never saved.
+    @Column(columnDefinition = "TEXT")
+    private String admissionFieldConfig;
+
     // ── Admin Portal Language ────────────────────
     // "en" (English, left-to-right) or "ur" (Urdu, right-to-left). One value per
     // school, so every admin of the school opens the portal in the same language
@@ -412,6 +429,22 @@ public class SchoolSettings {
 
     public void setDailyAbsentNotify(Boolean dailyAbsentNotify) {
         this.dailyAbsentNotify = dailyAbsentNotify != null && dailyAbsentNotify;
+    }
+
+    public String getAdmissionOptionalFields() {
+        return admissionOptionalFields;
+    }
+
+    public void setAdmissionOptionalFields(String admissionOptionalFields) {
+        this.admissionOptionalFields = admissionOptionalFields;
+    }
+
+    public String getAdmissionFieldConfig() {
+        return admissionFieldConfig;
+    }
+
+    public void setAdmissionFieldConfig(String admissionFieldConfig) {
+        this.admissionFieldConfig = admissionFieldConfig;
     }
 
     /** Never null: rows created before this column existed read as English. */

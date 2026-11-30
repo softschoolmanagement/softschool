@@ -189,4 +189,12 @@ public class Student {
     private String voucherCustomFeesMonth;         // which monthKey that custom breakdown belongs to
     private Double voucherBulkDiscount = 0.0;      // one-time "Add to Voucher" discount
     private String voucherNote;                    // custom note printed on the voucher
+
+    // Values of the CUSTOM fields the school added in Settings -> Admission Management.
+    // JSON object text: { "custom_blood_group": "A+", "custom_house": "Red" }.
+    // Keys always start with "custom_" (see SchoolSettings.admissionFieldConfig for the
+    // field definitions). null = never set; an update that does not send it leaves it alone.
+    @Lob
+    @Column(columnDefinition = "LONGTEXT")
+    private String customFields;
 }
