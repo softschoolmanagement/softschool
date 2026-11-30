@@ -83,6 +83,9 @@ public class StudentController {
         if (isBlank(incoming.getSchoolId())) {
             return badRequest("schoolId is required.");
         }
+        if (incoming.getCustomFields() != null && !isValidCustomFields(incoming.getCustomFields())) {
+            return badRequest("customFields must be a JSON object of custom_* text values.");
+        }
 
         // FIX: for an update, load the ROW THAT ALREADY EXISTS in MySQL and
         // copy the incoming fields onto it, instead of saving the raw request
@@ -238,6 +241,11 @@ public class StudentController {
         existing.setVoucherCustomFeesMonth(in.getVoucherCustomFeesMonth());
         existing.setVoucherBulkDiscount(in.getVoucherBulkDiscount());
         existing.setVoucherNote(in.getVoucherNote());
+
+        // Custom admission fields (Settings -> Admission Management). Only overwrite when the
+        // request carries them: bulk PUTs from other pages (finance cache) predate this field
+        // and must not wipe it. The admission/edit form always sends the full object.
+        if (in.getCustomFields() != null) existing.setCustomFields(in.getCustomFields());
 
         // Guarded fields: only overwrite if the incoming value is non-blank,
         // so a save that (for whatever reason) arrives without a photo/certData
@@ -710,6 +718,35 @@ public class StudentController {
 
     private boolean isBlank(String s) {
         return s == null || s.trim().isEmpty();
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper CUSTOM_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final java.util.regex.Pattern CUSTOM_FIELD_KEY =
+            java.util.regex.Pattern.compile("^custom_[a-z0-9_]{1,50}$");
+
+    /**
+     * Shape check for Student.customFields: a JSON object, at most 60 keys named custom_*,
+     * every value a string of at most 2000 characters, whole text under 100,000 characters.
+     * Blank is allowed (means "no custom values"). Whether a key is still a field the school
+     * defines is the frontend's concern; the server only guarantees it stores nothing odd.
+     */
+    private boolean isValidCustomFields(String json) {
+        if (json.trim().isEmpty()) return true;
+        if (json.length() > 100_000) return false;
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = CUSTOM_JSON.readTree(json);
+            if (root == null || !root.isObject() || root.size() > 60) return false;
+            java.util.Iterator<java.util.Map.Entry<String, com.fasterxml.jackson.databind.JsonNode>> it = root.fields();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, com.fasterxml.jackson.databind.JsonNode> e = it.next();
+                if (!CUSTOM_FIELD_KEY.matcher(e.getKey()).matches()) return false;
+                if (!e.getValue().isTextual() || e.getValue().asText().length() > 2000) return false;
+            }
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     private ResponseEntity<?> badRequest(String message) {

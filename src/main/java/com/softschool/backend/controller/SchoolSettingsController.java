@@ -1,5 +1,7 @@
 package com.softschool.backend.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.softschool.backend.model.SchoolSettings;
 import com.softschool.backend.model.Student;
 import com.softschool.backend.repository.SchoolRepository;
@@ -13,8 +15,11 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * REST controller backing the Settings page (settings.html / settings.js).
@@ -37,6 +42,23 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/settings")
 public class SchoolSettingsController {
+
+    // ── New Admission field configuration (validation limits) ──
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int  MAX_ADMISSION_CONFIG_CHARS = 200_000;
+    private static final int  MAX_CUSTOM_FIELDS   = 50;
+    private static final int  MAX_DROPDOWN_OPTIONS = 50;
+    private static final int  MAX_LABEL_LEN  = 60;
+    private static final Pattern CUSTOM_KEY = Pattern.compile("^custom_[a-z0-9_]{1,50}$");
+    private static final Pattern OPTIONAL_KEYS = Pattern.compile("^[A-Za-z0-9_,]{0,1000}$");
+    private static final Set<String> FIELD_TYPES = Set.of(
+            "string", "char", "text", "number", "decimal", "boolean", "date", "email", "phone", "dropdown");
+    // Keys of the built-in New Admission fields (same list as ADMISSION_FIELD_GROUPS in settings.js).
+    private static final Set<String> BUILTIN_ADMISSION_KEYS = Set.of(
+            "admissionDate", "studentClass", "section",
+            "fullName", "gender", "dob", "studentBform", "orphanStatus",
+            "guardianName", "guardianRole", "guardianCnic",
+            "phone1", "phone2", "permanentAddress", "mailingAddress");
 
     private final SchoolSettingsRepository repository;
     private final StudentRepository studentRepository;
@@ -158,6 +180,24 @@ public class SchoolSettingsController {
         settings.setLateFeeGrace(incoming.getLateFeeGrace());
         if (incoming.getLateFeeRepeatEnabled() != null) settings.setLateFeeRepeatEnabled(incoming.getLateFeeRepeatEnabled());
         if (incoming.getLateFeeIntervalDays() != null && incoming.getLateFeeIntervalDays() > 0) settings.setLateFeeIntervalDays(incoming.getLateFeeIntervalDays());
+
+        // New Admission form: mandatory switches + field edits.
+        // Only written when the request carries them, so an older client (or a replayed
+        // offline row) that does not know about these columns cannot blank them out.
+        if (incoming.getAdmissionOptionalFields() != null) {
+            String optional = incoming.getAdmissionOptionalFields().trim();
+            if (!OPTIONAL_KEYS.matcher(optional).matches()) {
+                return ResponseEntity.badRequest().build();
+            }
+            settings.setAdmissionOptionalFields(optional);
+        }
+        if (incoming.getAdmissionFieldConfig() != null && !incoming.getAdmissionFieldConfig().isBlank()) {
+            try {
+                settings.setAdmissionFieldConfig(validateAdmissionFieldConfig(incoming.getAdmissionFieldConfig()));
+            } catch (IllegalArgumentException e) {
+                return ResponseEntity.badRequest().build();
+            }
+        }
 
         // Admin portal language.
         // Only written when the request actually carries a supported value: an older
@@ -336,6 +376,156 @@ public class SchoolSettingsController {
         settings.setSchoolId(schoolId);
         settings.setLanguage(language);
         return ResponseEntity.ok(repository.save(settings));
+    }
+
+    /**
+     * PUT /api/settings/{schoolId}/admission-fields — the New Admission form's field edits
+     * (renamed/retyped built-in fields, custom fields incl. dropdown options, deleted fields).
+     *
+     * Its own route so the Settings page can store an edit the moment it is applied,
+     * without pushing half-edited values from other tabs (same idea as /language).
+     *
+     * Body: { "config": "<JSON text, see SchoolSettings.admissionFieldConfig>" }
+     * Returns the full settings row, like /timing.
+     */
+    @PutMapping("/{schoolId}/admission-fields")
+    public ResponseEntity<?> saveAdmissionFields(@PathVariable String schoolId,
+                                                 @RequestBody Map<String, String> body) {
+        planEnforcementService.requireFeature(schoolId, PlanEnforcementService.FEATURE_SETTINGS);
+        String raw = body == null ? null : body.get("config");
+        if (raw == null || raw.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", "config is required."));
+        }
+        String clean;
+        try {
+            clean = validateAdmissionFieldConfig(raw);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", e.getMessage()));
+        }
+        SchoolSettings settings = repository.findBySchoolId(schoolId).orElseGet(() -> {
+            SchoolSettings fresh = new SchoolSettings();
+            fresh.setSchoolId(schoolId);
+            return fresh;
+        });
+        settings.setSchoolId(schoolId);
+        settings.setAdmissionFieldConfig(clean);
+        return ResponseEntity.ok(repository.save(settings));
+    }
+
+    /**
+     * Checks the shape and limits of the admission-field JSON and returns it re-serialized
+     * compactly. Throws IllegalArgumentException with a readable message when it is wrong.
+     * The frontend validates the same rules; this is the guard against a hand-made request.
+     */
+    private String validateAdmissionFieldConfig(String raw) {
+        if (raw.length() > MAX_ADMISSION_CONFIG_CHARS) {
+            throw new IllegalArgumentException("Admission field configuration is too large.");
+        }
+        JsonNode root;
+        try {
+            root = JSON.readTree(raw);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Admission field configuration is not valid JSON.");
+        }
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("Admission field configuration must be a JSON object.");
+        }
+
+        JsonNode overrides = root.get("overrides");
+        if (overrides != null && !overrides.isNull()) {
+            if (!overrides.isObject()) throw new IllegalArgumentException("overrides must be an object.");
+            Iterator<Map.Entry<String, JsonNode>> it = overrides.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                if (!BUILTIN_ADMISSION_KEYS.contains(e.getKey())) {
+                    throw new IllegalArgumentException("Unknown field key: " + e.getKey());
+                }
+                checkFieldNode(e.getValue(), false);
+            }
+        }
+
+        JsonNode custom = root.get("custom");
+        if (custom != null && !custom.isNull()) {
+            if (!custom.isArray()) throw new IllegalArgumentException("custom must be an array.");
+            if (custom.size() > MAX_CUSTOM_FIELDS) {
+                throw new IllegalArgumentException("At most " + MAX_CUSTOM_FIELDS + " custom fields are allowed.");
+            }
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            for (JsonNode f : custom) {
+                String key = f.path("key").asText("");
+                if (!CUSTOM_KEY.matcher(key).matches() || !seen.add(key)) {
+                    throw new IllegalArgumentException("Invalid or duplicate custom field key.");
+                }
+                checkFieldNode(f, true);
+            }
+        }
+
+        JsonNode deleted = root.get("deleted");
+        if (deleted != null && !deleted.isNull()) {
+            if (!deleted.isArray()) throw new IllegalArgumentException("deleted must be an array.");
+            for (JsonNode k : deleted) {
+                if (!k.isTextual() || !BUILTIN_ADMISSION_KEYS.contains(k.asText())) {
+                    throw new IllegalArgumentException("Unknown deleted field key.");
+                }
+            }
+        }
+
+        try {
+            return JSON.writeValueAsString(root);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Could not store the admission field configuration.");
+        }
+    }
+
+    /** One override or custom field: label, type and the per-type config. */
+    private void checkFieldNode(JsonNode f, boolean labelRequired) {
+        if (f == null || !f.isObject()) throw new IllegalArgumentException("A field entry must be an object.");
+
+        String label = f.path("label").asText("");
+        if ((labelRequired && label.isBlank()) || label.length() > MAX_LABEL_LEN) {
+            throw new IllegalArgumentException("Field name must be 1-" + MAX_LABEL_LEN + " characters.");
+        }
+        String type = f.path("type").asText("");
+        if (!type.isEmpty() && !FIELD_TYPES.contains(type)) {
+            throw new IllegalArgumentException("Unknown field type: " + type);
+        }
+
+        JsonNode cfg = f.get("config");
+        if (cfg == null || cfg.isNull()) {
+            if ("dropdown".equals(type) && labelRequired) {
+                throw new IllegalArgumentException("A dropdown needs options.");
+            }
+            return;
+        }
+        if (!cfg.isObject()) throw new IllegalArgumentException("config must be an object.");
+
+        JsonNode options = cfg.get("options");
+        if (options != null && !options.isNull()) {
+            if (!options.isArray() || options.size() > MAX_DROPDOWN_OPTIONS) {
+                throw new IllegalArgumentException("A dropdown can have at most " + MAX_DROPDOWN_OPTIONS + " options.");
+            }
+            for (JsonNode o : options) {
+                if (!o.isTextual() || o.asText().isBlank() || o.asText().length() > MAX_LABEL_LEN) {
+                    throw new IllegalArgumentException("Each dropdown option must be 1-" + MAX_LABEL_LEN + " characters.");
+                }
+            }
+        }
+        if ("dropdown".equals(type) && (options == null || !options.isArray() || options.size() < 2)) {
+            throw new IllegalArgumentException("A dropdown needs at least 2 options.");
+        }
+
+        JsonNode min = cfg.get("min"), max = cfg.get("max");
+        if ((min != null && !min.isNull() && !min.isNumber()) || (max != null && !max.isNull() && !max.isNumber())) {
+            throw new IllegalArgumentException("min and max must be numbers.");
+        }
+        if (min != null && max != null && min.isNumber() && max.isNumber() && min.asDouble() > max.asDouble()) {
+            throw new IllegalArgumentException("min cannot be greater than max.");
+        }
+        JsonNode maxLen = cfg.get("maxLength");
+        if (maxLen != null && !maxLen.isNull() && (!maxLen.isInt() || maxLen.asInt() < 1 || maxLen.asInt() > 5000)) {
+            throw new IllegalArgumentException("maxLength must be a whole number from 1 to 5000.");
+        }
     }
 
     /** GET /api/settings/{schoolId}/classes — just the class fee structure grid, if you need it standalone. */
