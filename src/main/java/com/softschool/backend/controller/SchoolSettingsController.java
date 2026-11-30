@@ -230,7 +230,7 @@ public class SchoolSettingsController {
      * netPayable is recalculated because it is the student's first-month
      * payable amount:
      *
-     * standard fee + admission fee + transport fee
+     * standard fee + admission fee + transport fee + arrears
      * - tuition discount - transport discount - sibling discount
      *
      * Matching is case-insensitive and whitespace-tolerant so a harmless
@@ -307,6 +307,7 @@ public class SchoolSettingsController {
                 standardFee
                         + safeAmount(student.getAdmissionFee())
                         + safeAmount(student.getTransportFee())
+                        + Math.max(0D, safeAmount(student.getArrears()))
                         - safeAmount(student.getTuitionDiscount())
                         - safeAmount(student.getTransportDiscount())
                         - safeAmount(student.getSiblingDiscount()));
@@ -387,7 +388,11 @@ public class SchoolSettingsController {
      * Its own route so the Settings page can store an edit the moment it is applied,
      * without pushing half-edited values from other tabs (same idea as /language).
      *
-     * Body: { "config": "<JSON text, see SchoolSettings.admissionFieldConfig>" }
+     * Body: { "config": "<JSON text, see SchoolSettings.admissionFieldConfig>",
+     *         "optionalFields": "<comma list of built-in keys switched to optional>" }
+     * "optionalFields" is optional; when present it is stored together with the config in
+     * the same save, so the Student Management "Edit Admission Form" editor never leaves
+     * the field list and the mandatory switches out of step.
      * Returns the full settings row, like /timing.
      */
     @PutMapping("/{schoolId}/admission-fields")
@@ -410,6 +415,15 @@ public class SchoolSettingsController {
             fresh.setSchoolId(schoolId);
             return fresh;
         });
+        String optionalRaw = body.get("optionalFields");
+        if (optionalRaw != null) {
+            String optional = optionalRaw.trim();
+            if (!OPTIONAL_KEYS.matcher(optional).matches()) {
+                return ResponseEntity.badRequest()
+                        .body(Collections.singletonMap("error", "optionalFields is not a valid key list."));
+            }
+            settings.setAdmissionOptionalFields(optional);
+        }
         settings.setSchoolId(schoolId);
         settings.setAdmissionFieldConfig(clean);
         return ResponseEntity.ok(repository.save(settings));
