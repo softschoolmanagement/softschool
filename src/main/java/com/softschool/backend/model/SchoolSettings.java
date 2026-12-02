@@ -55,6 +55,10 @@ public class SchoolSettings {
     // Repeating fine: add lateFeeAmount again every lateFeeIntervalDays after the first fine
     private Boolean lateFeeRepeatEnabled = false;
     private Integer lateFeeIntervalDays = 1;
+    // Billing-month cutoff day. Vouchers generated on/after this day of the month belong to
+    // NEXT month; "Move to Next Month" is only allowed from this day (or when the fee month is
+    // behind the calendar). 0 = rule switched off.
+    private Integer billingCutoffDay = 25;
 
     // ── Global Pay Variables ─────────────────────
     private String  payPenaltyType = "percent"; // "percent" | "fixed"
@@ -324,6 +328,14 @@ public class SchoolSettings {
 
     public void setLateFeeIntervalDays(Integer lateFeeIntervalDays) {
         this.lateFeeIntervalDays = lateFeeIntervalDays;
+    }
+
+    public Integer getBillingCutoffDay() {
+        return billingCutoffDay;
+    }
+
+    public void setBillingCutoffDay(Integer billingCutoffDay) {
+        this.billingCutoffDay = billingCutoffDay;
     }
 
     public Integer getLateFeeGrace() {
