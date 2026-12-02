@@ -185,6 +185,7 @@ public class SchoolSettingsController {
         settings.setLateFeeGrace(incoming.getLateFeeGrace());
         if (incoming.getLateFeeRepeatEnabled() != null) settings.setLateFeeRepeatEnabled(incoming.getLateFeeRepeatEnabled());
         if (incoming.getLateFeeIntervalDays() != null && incoming.getLateFeeIntervalDays() > 0) settings.setLateFeeIntervalDays(incoming.getLateFeeIntervalDays());
+        if (incoming.getBillingCutoffDay() != null && incoming.getBillingCutoffDay() >= 0 && incoming.getBillingCutoffDay() <= 31) settings.setBillingCutoffDay(incoming.getBillingCutoffDay());
 
         // New Admission form: mandatory switches + field edits.
         // Only written when the request carries them, so an older client (or a replayed
