@@ -1006,6 +1006,12 @@ public class WhatsAppService {
         v.put("regno", regs.toString());
         v.putIfAbsent("date", LocalDate.now(ZoneId.of("Asia/Karachi")).format(DAY));
         v.put("stName", names.toString()); v.put("stClass", classes.toString()); v.put("grdName", guardian); v.put("regNo", regs.toString());
+        if (guardian.isEmpty()) for (Student k : kids) { guardian = guardianOf(k); if (!guardian.isEmpty()) break; }
+        v.put("grdName", guardian);
+        v.put("guardian", guardian);
+        String schPhone = kids.isEmpty() ? "" : schoolPhone(kids.get(0).getSchoolId());
+        v.put("phone", schPhone);
+        v.put("schPhone", schPhone);
         return applyFormatting(applyNewLines(fillCodes(fillPlaceholders(t, v), v)));
     }
 
@@ -1076,6 +1082,12 @@ public class WhatsAppService {
         v.put("stSection", st.getSection() == null ? "" : st.getSection());
         v.put("grdName", st.getGuardianName() == null ? "" : st.getGuardianName());
         v.put("regNo", st.getRegNo() == null ? "" : st.getRegNo());
+        // {guardian} = the student's guardian (father's name if no guardian is saved);
+        // {phone} / %[schPhone]% = the SCHOOL's phone from Settings > School Info (never the parent's number)
+        v.put("guardian", guardianOf(st));
+        String schPhone = schoolPhone(st.getSchoolId());
+        v.put("phone", schPhone);
+        v.put("schPhone", schPhone);
         return applyFormatting(applyNewLines(fillCodes(fillPlaceholders(t, v), v)));
     }
 
@@ -1315,6 +1327,25 @@ public class WhatsAppService {
     private String schoolName(String schoolId) {
         return settingsRepository.findBySchoolId(schoolId).map(SchoolSettings::getSchoolName)
                 .filter(s -> s != null && !s.isBlank()).orElse("the school");
+    }
+
+    /** Guardian name for {guardian}: the saved guardian, else the father's name, else empty. */
+    private static String guardianOf(Student st) {
+        if (st == null) return "";
+        if (notBlank(st.getGuardianName())) return st.getGuardianName().trim();
+        return notBlank(st.getFatherFullName()) ? st.getFatherFullName().trim() : "";
+    }
+
+    /**
+     * The SCHOOL's contact phone (Settings > School Info) for {phone}: the main number, else the alternate one.
+     * Empty when the school has not saved either. This is never the student's or guardian's number.
+     */
+    private String schoolPhone(String schoolId) {
+        if (schoolId == null) return "";
+        return settingsRepository.findBySchoolId(schoolId).map(ss -> {
+            if (notBlank(ss.getSchoolPhone())) return ss.getSchoolPhone().trim();
+            return notBlank(ss.getSchoolPhoneAlt()) ? ss.getSchoolPhoneAlt().trim() : "";
+        }).orElse("");
     }
 
     private static String money(double d) { return d == Math.floor(d) ? String.valueOf((long) d) : String.format("%.2f", d); }
