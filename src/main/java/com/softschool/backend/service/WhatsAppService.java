@@ -1012,7 +1012,8 @@ public class WhatsAppService {
         String schPhone = kids.isEmpty() ? "" : schoolPhone(kids.get(0).getSchoolId());
         v.put("phone", schPhone);
         v.put("schPhone", schPhone);
-        return applyFormatting(applyNewLines(fillCodes(fillPlaceholders(t, v), v)));
+        aliasFeeValues(v);
+        return tidyClassWord(applyFormatting(applyNewLines(fillCodes(fillPlaceholders(t, v), v))));
     }
 
     // ─────────────── helpers ───────────────
@@ -1088,7 +1089,26 @@ public class WhatsAppService {
         String schPhone = schoolPhone(st.getSchoolId());
         v.put("phone", schPhone);
         v.put("schPhone", schPhone);
-        return applyFormatting(applyNewLines(fillCodes(fillPlaceholders(t, v), v)));
+        // The default fee templates use {tuition} {arrears} {other}; the fee ledger codes are named
+        // tutionFee / arr / otherFee. Same values, so both spellings work in every template.
+        aliasFeeValues(v);
+        return tidyClassWord(applyFormatting(applyNewLines(fillCodes(fillPlaceholders(t, v), v))));
+    }
+
+    /** {tuition} = %[tutionFee]%, {arrears} = %[arr]%, {other} = %[otherFee]%, {total} = %[ttlFee]%, {discount} = %[ttlDisc]%, {transport} = %[transportFee]%. */
+    private static void aliasFeeValues(Map<String, String> v) {
+        String[][] pairs = {
+                {"tuition", "tutionFee"}, {"arrears", "arr"}, {"other", "otherFee"},
+                {"total", "ttlFee"}, {"discount", "ttlDisc"}, {"transport", "transportFee"}};
+        for (String[] p : pairs) {
+            if (!v.containsKey(p[0]) && v.get(p[1]) != null) v.put(p[0], v.get(p[1]));
+        }
+    }
+
+    /** A class saved as "Class 1" inside "Class {class}" would read "Class Class 1": keep just one "Class". */
+    private static final Pattern DOUBLE_CLASS = Pattern.compile("\\bClass(\\s*\\*?\\s*)Class\\b", Pattern.CASE_INSENSITIVE);
+    private static String tidyClassWord(String text) {
+        return text == null ? null : DOUBLE_CLASS.matcher(text).replaceAll("Class$1");
     }
 
     /** The fee-ledger codes. Student codes (stName, stClass...) need no lookup, so they are not listed here. */
