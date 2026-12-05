@@ -30,6 +30,9 @@ implementation 'com.github.ben-manes.caffeine:caffeine'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	testAnnotationProcessor 'org.projectlombok:lombok'
 	implementation 'net.sf.ucanaccess:ucanaccess:5.0.1'
+	// Push notifications (Firebase Cloud Messaging). Newer 9.x releases exist; the token-based send used here
+	// is deprecated (not removed) from 9.10 on, so 9.8.0 compiles without warnings.
+	implementation 'com.google.firebase:firebase-admin:9.8.0'
 }
 
 tasks.named('test') {

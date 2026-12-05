@@ -47,3 +47,7 @@ out/
 app.log
 uploads/
 .env
+
+# Firebase service-account keys (full access to your Firebase project - never commit)
+firebase-service-account*.json
+*-firebase-adminsdk-*.json

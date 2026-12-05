@@ -8,6 +8,7 @@ import com.softschool.backend.repository.AnnouncementRepository;
 import com.softschool.backend.repository.StaffRepository;
 import com.softschool.backend.security.SchoolSessionService;
 import com.softschool.backend.security.TeacherAccessGuard;
+import com.softschool.backend.service.PushService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
@@ -43,6 +44,7 @@ public class AnnouncementController {
     @Autowired private AnnouncementRepository announcementRepository;
     @Autowired private StaffRepository staffRepository;
     @Autowired private SchoolSessionService sessionService;
+    @Autowired private PushService pushService;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -111,7 +113,9 @@ public class AnnouncementController {
             if (cls.isEmpty()) return error(HttpStatus.BAD_REQUEST, "className is required for a class announcement.");
             a.setClassName(cls);
         }
-        return ResponseEntity.status(HttpStatus.CREATED).body(view(announcementRepository.save(a)));
+        Announcement saved = announcementRepository.save(a);
+        pushService.onAnnouncement(saved);   // phone notification (no-op when push is not configured)
+        return ResponseEntity.status(HttpStatus.CREATED).body(view(saved));
     }
 
     @DeleteMapping("/{id}")
@@ -169,7 +173,9 @@ public class AnnouncementController {
         a.setTitle(title);
         a.setBody(msg);
         a.setPriority(priority(body));
-        return ResponseEntity.status(HttpStatus.CREATED).body(view(announcementRepository.save(a)));
+        Announcement saved = announcementRepository.save(a);
+        pushService.onAnnouncement(saved);   // phone notification (no-op when push is not configured)
+        return ResponseEntity.status(HttpStatus.CREATED).body(view(saved));
     }
 
     // ───────────── helpers ─────────────

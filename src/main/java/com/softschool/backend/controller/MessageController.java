@@ -10,6 +10,7 @@ import com.softschool.backend.repository.StaffRepository;
 import com.softschool.backend.repository.StudentRepository;
 import com.softschool.backend.security.SchoolSessionService;
 import com.softschool.backend.security.TeacherAccessGuard;
+import com.softschool.backend.service.PushService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
@@ -67,6 +68,7 @@ public class MessageController {
     @Autowired private StaffRepository staffRepository;
     @Autowired private StudentRepository studentRepository;
     @Autowired private SchoolSessionService sessionService;
+    @Autowired private PushService pushService;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -258,6 +260,7 @@ public class MessageController {
         if (out.isEmpty()) return error(HttpStatus.BAD_REQUEST, "No recipients matched.");
         if (out.size() > MAX_BROADCAST) return error(HttpStatus.BAD_REQUEST, "Too many recipients (max " + MAX_BROADCAST + ").");
         messageRepository.saveAll(out);
+        pushService.onBroadcast(out);   // one notification per device, sent after commit
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("ok", true); o.put("sent", out.size()); o.put("broadcastId", groupId);
         return ResponseEntity.status(HttpStatus.CREATED).body(o);
@@ -340,7 +343,9 @@ public class MessageController {
                 m.setChannel(Message.CH_ADMIN);
             }
         }
-        return ResponseEntity.status(HttpStatus.CREATED).body(ack(messageRepository.save(m)));
+        Message saved = messageRepository.save(m);
+        pushService.onMessage(saved);   // sent after commit
+        return ResponseEntity.status(HttpStatus.CREATED).body(ack(saved));
     }
 
     // ───────────── READ RECEIPTS ─────────────

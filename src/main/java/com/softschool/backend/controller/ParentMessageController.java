@@ -18,6 +18,7 @@ import com.softschool.backend.service.DataCacheService;
 import com.softschool.backend.service.DataCacheService.Dep;
 import com.softschool.backend.service.ParentContext;
 import com.softschool.backend.service.ParentUtil;
+import com.softschool.backend.service.PushService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
@@ -69,6 +70,7 @@ public class ParentMessageController {
     private static final List<String> PRIVATE_CHANNELS = Arrays.asList(Message.CH_PARENT_ADMIN, Message.CH_PARENT_TEACHER);
 
     @Autowired private ParentContext parentContext;
+    @Autowired private PushService pushService;
     @Autowired private MessageRepository messageRepository;
     @Autowired private ParentMessageRepository parentMessageRepository;
     @Autowired private ParentReadMarkRepository readMarkRepository;
@@ -280,7 +282,9 @@ public class ParentMessageController {
         m.setClientId(clientId);
         m.setReadByTeacher(false);
         m.setReadByAdmin(false);
-        return ResponseEntity.status(HttpStatus.CREATED).body(ack(messageRepository.save(m)));
+        Message saved = messageRepository.save(m);
+        pushService.onMessage(saved);   // sent after commit
+        return ResponseEntity.status(HttpStatus.CREATED).body(ack(saved));
     }
 
     // ───────────── EDIT / DELETE (own messages only) ─────────────
