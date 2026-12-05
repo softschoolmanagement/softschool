@@ -2,6 +2,7 @@ package com.softschool.backend.controller;
 
 import com.softschool.backend.model.Plan;
 import com.softschool.backend.model.School;
+import com.softschool.backend.model.SchoolPayment;
 import com.softschool.backend.repository.AttendanceRepository;
 import com.softschool.backend.repository.DropoutStaffRecordRepository;
 import com.softschool.backend.repository.ExamDateSheetRepository;
@@ -171,6 +172,7 @@ public class SuperAdminController {
             school.setRegisteredAt(today);
             school.setExpiryDate(today.plusYears(1));
             school.setStatus("active");
+            school.setPaymentStatus("pending");   // until a payment screenshot is uploaded
 
             String plainPassword;
 
@@ -241,6 +243,18 @@ public class SuperAdminController {
         private Long offlineRate;
         private Long whatsappRate;
         private Long whatsappDualRate;
+
+        // per-student plan pricing + flat Dual WhatsApp price (see School.planRate)
+        private Double planRate;
+        private Double planDiscountPct;
+        private Long whatsappDualPrice;
+
+        public Double getPlanRate() { return planRate; }
+        public void setPlanRate(Double v) { this.planRate = v; }
+        public Double getPlanDiscountPct() { return planDiscountPct; }
+        public void setPlanDiscountPct(Double v) { this.planDiscountPct = v; }
+        public Long getWhatsappDualPrice() { return whatsappDualPrice; }
+        public void setWhatsappDualPrice(Long v) { this.whatsappDualPrice = v; }
 
         public String getContact() { return contact; }
         public void setContact(String contact) { this.contact = contact; }
@@ -316,7 +330,7 @@ public class SuperAdminController {
             school.setOfflineApp(req.getOfflineApp());
             school.setSchoolType(req.getOfflineApp() ? "offline" : "online");
         }
-        if (req.getDatabaseSupported() != null) school.setDatabaseSupported(req.getDatabaseSupported());
+        if (req.getDatabaseSupported() != null && type == null) school.setDatabaseSupported(req.getDatabaseSupported());
         if (req.getWhatsappAutomation() != null) school.setWhatsappAutomation(req.getWhatsappAutomation());
         if (req.getWhatsappDual() != null) school.setWhatsappDual(req.getWhatsappDual());
         if (req.getPrice() != null) school.setPrice(Math.max(0L, req.getPrice()));
@@ -336,8 +350,12 @@ public class SuperAdminController {
 
         // Category rules: online = no database add-on / offline price; offline = no WhatsApp automation;
         // hybrid = both sides allowed, nothing is cleared.
+        // Older rows have no schoolType: offlineApp + databaseSupported was the old way of saying "hybrid".
+        // (Reading those as "offline" switched old hybrid schools to offline-only, which locks them out of
+        // the website - see SchoolAuthFilter "offline_only".)
         String effective = school.getSchoolType() != null ? school.getSchoolType()
-                : (Boolean.TRUE.equals(school.getOfflineApp()) ? "offline" : "online");
+                : legacyType(school);
+        if (school.getSchoolType() == null) school.setSchoolType(effective);
         // Database support is automatic: ON for hybrid schools, OFF for offline and online ones.
         school.setDatabaseSupported("hybrid".equals(effective));
         if ("offline".equals(effective)) {
@@ -350,8 +368,6 @@ public class SuperAdminController {
             school.setDatabasePrice(0L);
             school.setOfflinePrice(0L);
             school.setOfflineRate(0L);
-        } else if ("offline".equals(effective)) {
-            school.setDatabasePrice(0L);
         }
         if (!Boolean.TRUE.equals(school.getDatabaseSupported())) school.setDatabasePrice(0L);
         if (!Boolean.TRUE.equals(school.getWhatsappDual())) school.setWhatsappDualRate(0L);
@@ -361,6 +377,36 @@ public class SuperAdminController {
             school.setWhatsappDualRate(0L);
             school.setWhatsappDual(false);   // the second WhatsApp number only makes sense with automation on
         }
+
+        // ── per-student plan price + flat Dual WhatsApp price ──
+        if (req.getWhatsappDualPrice() != null) school.setWhatsappDualPrice(Math.max(0L, req.getWhatsappDualPrice()));
+        if (!Boolean.TRUE.equals(school.getWhatsappDual())) school.setWhatsappDualPrice(0L);
+        if (req.getPlanRate() != null) {
+            double rate = clampMoney(req.getPlanRate());
+            double disc = req.getPlanDiscountPct() == null ? 0 : Math.min(100, clampMoney(req.getPlanDiscountPct()));
+            school.setPlanRate(rate);
+            school.setPlanDiscountPct(disc);
+        }
+        recalcPlanPrice(school);
+    }
+
+    /** planPrice = rate per student x (1 - discount%) x student limit. Older schools (no rate) are left alone. */
+    private static void recalcPlanPrice(School school) {
+        if (school.getPlanRate() == null) return;
+        double disc = school.getPlanDiscountPct() == null ? 0 : school.getPlanDiscountPct();
+        int students = school.getStudentLimit() == null ? 0 : Math.max(0, school.getStudentLimit());
+        school.setPlanPrice(Math.round(school.getPlanRate() * (1 - disc / 100.0) * students));
+    }
+
+    private static double clampMoney(Double v) {
+        if (v == null || v.isNaN() || v.isInfinite() || v < 0) return 0;
+        return Math.min(v, 10_000_000d);
+    }
+
+    /** online / offline / hybrid for rows saved before schoolType existed. */
+    private static String legacyType(School school) {
+        if (!Boolean.TRUE.equals(school.getOfflineApp())) return "online";
+        return Boolean.TRUE.equals(school.getDatabaseSupported()) ? "hybrid" : "offline";
     }
 
     private static String normalizeSchoolType(String t) {
@@ -456,6 +502,9 @@ public List<Plan> getAllPlans() {
 
 @PostMapping("/plans")
 public ResponseEntity<?> createPlan(@RequestBody Plan plan) {
+    if (plan.getId() == null || plan.getId().trim().isEmpty()) {
+        return ResponseEntity.badRequest().body(errorBody("Plan ID is required."));
+    }
     if (planRepository.existsById(plan.getId())) {
         return ResponseEntity.badRequest().body(errorBody("A plan with this ID already exists."));
     }
@@ -473,7 +522,9 @@ public ResponseEntity<?> deletePlan(@PathVariable String id) {
 public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan plan) {
     return planRepository.findById(id).map(existing -> {
         existing.setLabel(plan.getLabel());
-        existing.setPrice(plan.getPrice());
+        // Plans have no fixed price any more (schools are priced per student). Only overwrite it when a
+        // price is actually sent, so older schools that still rely on their plan's price keep it.
+        if (plan.getPrice() != null) existing.setPrice(plan.getPrice());
         existing.setStudentLimit(plan.getStudentLimit());
         existing.setStaffLimit(plan.getStaffLimit());
         existing.setLocks(plan.getLocks());
@@ -491,6 +542,7 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
             school.setStudentLimit(saved.getStudentLimit());
             school.setStaffLimit(saved.getStaffLimit());
             school.setLocks(saved.getLocks());
+            recalcPlanPrice(school);   // per-student price follows the new student limit
         }
         schoolRepository.saveAll(schoolsOnPlan);
 
@@ -704,10 +756,67 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
     // 2. Change Status (Block/Unblock)
     @PutMapping("/schools/{id}/status")
     public ResponseEntity<?> setStatus(@PathVariable Long id, @RequestBody java.util.Map<String, String> statusMap) {
+        // Only the two real values are accepted. Anything else (missing body, typo, null) used to be
+        // written straight into the row; now it is refused and the school keeps its current status.
+        String wanted = statusMap == null || statusMap.get("status") == null ? "" : statusMap.get("status").trim().toLowerCase(Locale.ROOT);
+        if (!wanted.equals("active") && !wanted.equals("blocked")) {
+            return ResponseEntity.badRequest().body(errorBody("Status must be \"active\" or \"blocked\"."));
+        }
         return schoolRepository.findById(id).map(school -> {
-            school.setStatus(statusMap.get("status"));
+            school.setStatus(wanted);
             schoolRepository.save(school);
-            return ResponseEntity.ok(school);
+            org.slf4j.LoggerFactory.getLogger(SuperAdminController.class)
+                    .info("School {} status set to {} by super admin", school.getSchoolId(), wanted);
+            return ResponseEntity.ok((Object) school);
+        }).orElse(ResponseEntity.notFound().build());
+    }
+
+    // ── PAYMENT SCREENSHOT ──────────────────────────────────────────
+    // A school is "pending" until a payment screenshot is uploaded here, then "paid".
+    @Autowired
+    private com.softschool.backend.repository.SchoolPaymentRepository schoolPaymentRepository;
+
+    private static final int MAX_PAYMENT_IMAGE_CHARS = 4 * 1024 * 1024;   // ~3 MB image as base64
+    private static final java.util.regex.Pattern PAYMENT_IMAGE =
+            java.util.regex.Pattern.compile("^data:image/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$");
+
+    @PutMapping("/schools/{id}/payment")
+    public ResponseEntity<?> uploadPayment(@PathVariable Long id, @RequestBody java.util.Map<String, String> body) {
+        String image = body == null ? null : body.get("image");
+        if (image == null || image.isEmpty()) return ResponseEntity.badRequest().body(errorBody("Choose a screenshot to upload."));
+        if (image.length() > MAX_PAYMENT_IMAGE_CHARS) return ResponseEntity.badRequest().body(errorBody("The screenshot is too large."));
+        if (!PAYMENT_IMAGE.matcher(image).matches()) return ResponseEntity.badRequest().body(errorBody("Only PNG, JPG or WebP images are allowed."));
+        return schoolRepository.findById(id).map(school -> {
+            SchoolPayment row = schoolPaymentRepository.findBySchoolId(school.getSchoolId()).orElseGet(SchoolPayment::new);
+            row.setSchoolId(school.getSchoolId());
+            row.setImage(image);
+            row.setUploadedAt(java.time.Instant.now());
+            schoolPaymentRepository.save(row);
+            school.setPaymentStatus("paid");
+            school.setPaymentUploadedAt(row.getUploadedAt());
+            schoolRepository.save(school);
+            return ResponseEntity.ok((Object) java.util.Map.of("paymentStatus", "paid", "paymentUploadedAt", row.getUploadedAt().toString()));
+        }).orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body((Object) errorBody("School not found.")));
+    }
+
+    @GetMapping("/schools/{id}/payment")
+    public ResponseEntity<?> getPayment(@PathVariable Long id) {
+        return schoolRepository.findById(id)
+                .flatMap(school -> schoolPaymentRepository.findBySchoolId(school.getSchoolId()))
+                .map(row -> ResponseEntity.ok((Object) java.util.Map.of(
+                        "image", row.getImage(),
+                        "uploadedAt", row.getUploadedAt() == null ? "" : row.getUploadedAt().toString())))
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body((Object) errorBody("No payment screenshot yet.")));
+    }
+
+    @DeleteMapping("/schools/{id}/payment")
+    public ResponseEntity<?> deletePayment(@PathVariable Long id) {
+        return schoolRepository.findById(id).map(school -> {
+            schoolPaymentRepository.deleteBySchoolId(school.getSchoolId());
+            school.setPaymentStatus("pending");
+            school.setPaymentUploadedAt(null);
+            schoolRepository.save(school);
+            return ResponseEntity.noContent().build();
         }).orElse(ResponseEntity.notFound().build());
     }
 
@@ -756,6 +865,7 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
             examDateSheetRepository.deleteBySchoolId(school.getSchoolId());
             examGradingRepository.deleteBySchoolId(school.getSchoolId());
             teacherFeedbackRepository.deleteBySchoolId(school.getSchoolId());
+            schoolPaymentRepository.deleteBySchoolId(school.getSchoolId());
             schoolRepository.delete(school);
             return ResponseEntity.noContent().build();
         }).orElse(ResponseEntity.notFound().build());
