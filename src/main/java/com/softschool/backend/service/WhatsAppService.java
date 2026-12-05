@@ -141,15 +141,15 @@ public class WhatsAppService {
     private static String secondId(String schoolId) { return schoolId + SECOND; }
 
     /**
-     * True when this school may use two WhatsApp numbers: it has more than 500 active students, OR the super admin
-     * ticked "Dual WhatsApp" for it (School.whatsappDual). The Settings screen only shows the second number then.
+     * True only when the super admin switched on "Dual WhatsApp" for this school (School.whatsappDual).
+     * The Settings screen shows the second number only then; the student count no longer matters.
      */
     public boolean isDualAllowed(String schoolId) {
         if (schoolId == null || schoolId.isBlank()) return false;
         School sc = schoolRepository.findBySchoolId(schoolId).orElse(null);
         if (sc == null) return false;
-        if (Boolean.TRUE.equals(sc.getWhatsappDual())) return true;
-        return studentRepository.countActiveBySchoolId(schoolId) > DUAL_STUDENT_THRESHOLD;
+        // Dual WhatsApp is shown to a school ONLY when the super admin enabled it (and WhatsApp automation is on).
+        return Boolean.TRUE.equals(sc.getWhatsappDual()) && !Boolean.FALSE.equals(sc.getWhatsappAutomation());
     }
 
     /** Status of the school's second number (same shape as status()). Never throws. */
