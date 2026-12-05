@@ -50,7 +50,7 @@ public class WhatsAppController {
         out.put("config", wa.config(id));
         // fields the "Send to parents" popup shows
         Object lim = out.get("dailyLimit"), sent = out.get("sentToday"), queued = out.get("queued");
-        // second WhatsApp number (schools with 500+ students, or switched on by the super admin)
+        // second WhatsApp number (only when the super admin enabled Dual WhatsApp)
         Map<String, Object> dual = wa.dualInfo(id);
         out.put("dual", dual);
         if (lim instanceof Number l && sent instanceof Number s) {
@@ -86,7 +86,7 @@ public class WhatsAppController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
-    // ── second WhatsApp number ("slot 2"): only for schools with 500+ students or switched on by the super admin ──
+    // ── second WhatsApp number ("slot 2"): only for schools where the super admin enabled Dual WhatsApp ──
 
     /** Same body as /connect: {} for QR mode, or {"phone":"03001234567"} for the pairing-code mode. */
     @PostMapping("/slot2/connect")
@@ -94,8 +94,7 @@ public class WhatsAppController {
         requireNotBanned(r);
         if (!wa.isConfigured()) return ResponseEntity.status(503).body(Map.of("error", "WhatsApp service is not configured on the server."));
         if (!wa.isDualAllowed(school(r)))
-            return ResponseEntity.status(403).body(Map.of("error", "A second WhatsApp number is available for schools with more than "
-                    + WhatsAppService.DUAL_STUDENT_THRESHOLD + " students.", "code", "dual_not_allowed"));
+            return ResponseEntity.status(403).body(Map.of("error", "Dual WhatsApp is not enabled for this school. Ask the administrator to enable it.", "code", "dual_not_allowed"));
         try {
             return ResponseEntity.ok(wa.connectSecond(school(r), body == null ? null : body.get("phone")));
         } catch (Exception e) {

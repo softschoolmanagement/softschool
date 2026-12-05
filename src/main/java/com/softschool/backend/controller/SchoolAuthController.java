@@ -113,8 +113,8 @@ public class SchoolAuthController {
         }
         School school = found.get();
 
-        if (!codeMatches(school.getPassword(), code)) {
-            return badRequest("School ID or security code is not valid.");
+        if (!codeValid(school, code)) {
+            return badRequest("School ID or security code is not valid, or the code has expired or was already used. Ask Soft School for a new one.");
         }
         if (school.getUsername() != null && !school.getUsername().isEmpty()) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -127,6 +127,7 @@ public class SchoolAuthController {
 
         school.setUsername(username);
         school.setLoginPasswordHash(hashPassword(password));
+        consumeCode(school);   // one-time code: used up now
         School saved = schoolRepository.save(school);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(viewOf(saved));
@@ -168,8 +169,8 @@ public class SchoolAuthController {
         }
         School school = found.get();
 
-        if (!codeMatches(school.getPassword(), code)) {
-            return badRequest("School ID or security code is not valid.");
+        if (!codeValid(school, code)) {
+            return badRequest("School ID or security code is not valid, or the code has expired or was already used. Ask Soft School for a new one.");
         }
         if (school.getUsername() == null || school.getUsername().isEmpty()) {
             return badRequest("This School ID has not registered a username yet. Please register first.");
@@ -184,6 +185,7 @@ public class SchoolAuthController {
         // keep working after the password has been changed.
         school.setRememberTokenHash(null);
         school.setRememberTokenExpiry(null);
+        consumeCode(school);   // one-time code: used up now
         schoolRepository.save(school);
 
         return ResponseEntity.ok(Collections.singletonMap("message", "Password reset successful. Please login with your new password."));
@@ -435,11 +437,21 @@ public class SchoolAuthController {
     }
 
     /** Constant-time, case-insensitive compare of the one-time school security code. */
-    private boolean codeMatches(String stored, String supplied) {
-        if (stored == null || supplied == null) return false;
-        return java.security.MessageDigest.isEqual(
-                stored.toLowerCase().getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                supplied.toLowerCase().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    /**
+     * The security code is ONE-TIME and short-lived: it must match the stored hash AND still be inside its
+     * 15-minute window. Once used (or expired) the school needs a fresh code from the super admin.
+     */
+    private boolean codeValid(School school, String supplied) {
+        if (school == null || supplied == null) return false;
+        if (school.getPassword() == null || school.getSecurityCodeExpiry() == null) return false;
+        if (java.time.Instant.now().isAfter(school.getSecurityCodeExpiry())) return false;
+        return PasswordHashUtil.verify(supplied.toLowerCase(java.util.Locale.ROOT), school.getPassword());
+    }
+
+    /** Burns the code so it can never be used a second time. */
+    private void consumeCode(School school) {
+        school.setPassword(null);
+        school.setSecurityCodeExpiry(null);
     }
 
     private String hashPassword(String password) {

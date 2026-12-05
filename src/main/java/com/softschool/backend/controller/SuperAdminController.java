@@ -31,6 +31,9 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/admin")
 public class SuperAdminController {
 
+    // Registration prefix can be up to 5 letters (was 4).
+    private static final int MAX_PREFIX_LEN = 5;
+
     @Autowired
     private SchoolRepository schoolRepository;
 
@@ -85,6 +88,8 @@ public class SuperAdminController {
     private static final String SECURITY_CODE_DIGITS = "0123456789";
     private static final String SECURITY_CODE_CHARS = SECURITY_CODE_LETTERS + SECURITY_CODE_DIGITS;
     private static final int SECURITY_CODE_LENGTH = 7;
+    /** A security code works once and only for this many minutes. */
+    public static final int SECURITY_CODE_MINUTES = 15;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Object CREATION_LOCK = new Object();
 
@@ -118,8 +123,7 @@ public class SuperAdminController {
         public School school;
         public long studentCount;
         public long staffCount;
-        // true when this school may link a second WhatsApp number: the super admin switch is on OR it has more
-        // than WhatsAppService.DUAL_STUDENT_THRESHOLD active students.
+        // true only when the super admin switched Dual WhatsApp on for this school (and automation is on).
         public boolean whatsappDualAllowed;
 
         public SchoolWithUsage(School school, long studentCount, long staffCount) {
@@ -127,7 +131,7 @@ public class SuperAdminController {
             this.studentCount = studentCount;
             this.staffCount = staffCount;
             this.whatsappDualAllowed = Boolean.TRUE.equals(school.getWhatsappDual())
-                    || studentCount > com.softschool.backend.service.WhatsAppService.DUAL_STUDENT_THRESHOLD;
+                    && !Boolean.FALSE.equals(school.getWhatsappAutomation());
         }
     }
 
@@ -147,7 +151,7 @@ public class SuperAdminController {
             String cleanPrefix = req.getPrefix() == null ? null :
                     req.getPrefix().trim().toUpperCase(Locale.ROOT).replaceAll("[^A-Z]", "");
             
-            if (cleanPrefix != null && cleanPrefix.length() > 4) cleanPrefix = cleanPrefix.substring(0, 4);
+            if (cleanPrefix != null && cleanPrefix.length() > MAX_PREFIX_LEN) cleanPrefix = cleanPrefix.substring(0, MAX_PREFIX_LEN);
 
             School school = new School();
             school.setName(cleanName);
@@ -173,7 +177,8 @@ public class SuperAdminController {
             synchronized (CREATION_LOCK) {
                 school.setSchoolId(buildSchoolId(nextSchoolIdSuffix()));
                 plainPassword = generateSecurityCode();
-                school.setPassword(plainPassword);
+                school.setPassword(com.softschool.backend.security.PasswordHashUtil.hash(plainPassword));
+                school.setSecurityCodeExpiry(java.time.Instant.now().plus(SECURITY_CODE_MINUTES, java.time.temporal.ChronoUnit.MINUTES));
 
                 try {
                     schoolRepository.save(school);
@@ -231,6 +236,20 @@ public class SuperAdminController {
         private Long offlinePrice;
         private Long databasePrice;
         private Long whatsappPrice;
+        // contact number + per-student rates typed in the Add/Manage School screen
+        private String contact;
+        private Long offlineRate;
+        private Long whatsappRate;
+        private Long whatsappDualRate;
+
+        public String getContact() { return contact; }
+        public void setContact(String contact) { this.contact = contact; }
+        public Long getOfflineRate() { return offlineRate; }
+        public void setOfflineRate(Long v) { this.offlineRate = v; }
+        public Long getWhatsappRate() { return whatsappRate; }
+        public void setWhatsappRate(Long v) { this.whatsappRate = v; }
+        public Long getWhatsappDualRate() { return whatsappDualRate; }
+        public void setWhatsappDualRate(Long v) { this.whatsappDualRate = v; }
         // school category ("online" | "offline" | "hybrid") and the two optional discounts
         private String schoolType;
         private String firstYearDiscountType;
@@ -280,6 +299,14 @@ public class SuperAdminController {
             if (c.length() > 80) c = c.substring(0, 80);
             school.setCity(c.isEmpty() ? null : c);
         }
+        if (req.getContact() != null) {
+            String c = req.getContact().trim().replaceAll("[^0-9+()\\-\\s]", "");
+            if (c.length() > 40) c = c.substring(0, 40);
+            school.setContact(c.isEmpty() ? null : c);
+        }
+        if (req.getOfflineRate() != null) school.setOfflineRate(Math.max(0L, req.getOfflineRate()));
+        if (req.getWhatsappRate() != null) school.setWhatsappRate(Math.max(0L, req.getWhatsappRate()));
+        if (req.getWhatsappDualRate() != null) school.setWhatsappDualRate(Math.max(0L, req.getWhatsappDualRate()));
         // School category. The explicit schoolType wins; older frontends that only send offlineApp still work.
         String type = normalizeSchoolType(req.getSchoolType());
         if (type != null) {
@@ -317,15 +344,21 @@ public class SuperAdminController {
             school.setWhatsappDual(false);
             school.setWhatsappAutomation(false);
             school.setWhatsappPrice(0L);
+            school.setWhatsappRate(0L);
+            school.setWhatsappDualRate(0L);
         } else if ("online".equals(effective)) {
             school.setDatabasePrice(0L);
             school.setOfflinePrice(0L);
+            school.setOfflineRate(0L);
         } else if ("offline".equals(effective)) {
             school.setDatabasePrice(0L);
         }
         if (!Boolean.TRUE.equals(school.getDatabaseSupported())) school.setDatabasePrice(0L);
+        if (!Boolean.TRUE.equals(school.getWhatsappDual())) school.setWhatsappDualRate(0L);
         if (!Boolean.TRUE.equals(school.getWhatsappAutomation())) {
             school.setWhatsappPrice(0L);
+            school.setWhatsappRate(0L);
+            school.setWhatsappDualRate(0L);
             school.setWhatsappDual(false);   // the second WhatsApp number only makes sense with automation on
         }
     }
@@ -400,7 +433,10 @@ public class SuperAdminController {
         public String schoolId;
         public String name;
         public String password;
+        /** When this one-time code stops working (15 minutes after it was made). */
+        public java.time.Instant expiresAt;
         public SchoolCredentialsResponse(School school, String plainPassword) {
+            this.expiresAt = school.getSecurityCodeExpiry();
             this.id = school.getId();
             this.schoolId = school.getSchoolId();
             this.name = school.getName();
@@ -469,6 +505,20 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
     }).orElse(ResponseEntity.notFound().build());
 }
 
+// Makes a NEW one-time security code for a school (e.g. it forgot its password, or the old code expired).
+// The code is valid for 15 minutes and works once; any earlier code stops working immediately.
+// The plain code is returned only here, once - only its hash is stored.
+@PostMapping("/schools/{id}/security-code")
+public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
+    return schoolRepository.findById(id).map(school -> {
+        String plain = generateSecurityCode();
+        school.setPassword(com.softschool.backend.security.PasswordHashUtil.hash(plain));
+        school.setSecurityCodeExpiry(java.time.Instant.now().plus(SECURITY_CODE_MINUTES, java.time.temporal.ChronoUnit.MINUTES));
+        schoolRepository.save(school);
+        return ResponseEntity.ok((Object) new SchoolCredentialsResponse(school, plain));
+    }).orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body((Object) errorBody("School not found.")));
+}
+
 // 1. Update School Details
     @Transactional
     @PutMapping("/schools/{id}")
@@ -479,6 +529,10 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
             // change onto every student/staff record this school already has.
             String oldPrefix = school.getPrefix();
             String newPrefix = req.getPrefix();
+            if (newPrefix != null) {
+                newPrefix = newPrefix.trim().toUpperCase(Locale.ROOT).replaceAll("[^A-Z]", "");
+                if (newPrefix.length() > MAX_PREFIX_LEN) newPrefix = newPrefix.substring(0, MAX_PREFIX_LEN);
+            }
             boolean wasWhatsAppLocked = planEnforcementService.isWhatsAppBanned(school);
 
             school.setName(req.getName());
@@ -509,7 +563,7 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
             if (!wasWhatsAppLocked && planEnforcementService.isWhatsAppBanned(school)) {
                 whatsAppService.disconnectQuietly(school.getSchoolId());
             }
-            // "Dual WhatsApp" switched off (and the school has 500 students or fewer): unlink its second number
+            // "Dual WhatsApp" switched off: unlink its second number
             whatsAppService.dualSettingChanged(school.getSchoolId());
 
             // ── PREFIX CHANGE CASCADE ────────────────────────────────────
