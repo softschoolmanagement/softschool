@@ -28,15 +28,20 @@ public class School {
 
     private String name;
 
-    // 2-4 letter prefix (e.g. HRK)
+    // 2-5 letter prefix (e.g. HRK, GREEN)
     private String prefix;
 
-    // Stored as plain text security code. This is a PERMANENT code (not
-    // one-time) — it's intentionally included in GET responses so the
-    // super admin can view it any time from the school's details page.
-    // NOTE: schools no longer have a username — they log in with their
-    // School ID (schoolId, above) + this security code.
+    // ONE-TIME security code (activation / password-reset key), stored only as a salted hash.
+    // It is valid for 15 minutes (securityCodeExpiry) and works exactly once: it is cleared as soon as the
+    // school registers or resets its password with it. The super admin generates a fresh one any time
+    // (POST /api/admin/schools/{id}/security-code); the plain code is shown once and never returned again.
+    // NOTE: schools have no username of their own here - they register with School ID + this code.
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     private String password;
+
+    // When the current one-time security code stops working (null = no active code).
+    @Column(name = "security_code_expiry")
+    private Instant securityCodeExpiry;
 
     // ── SCHOOL SELF-SERVICE LOGIN (public login page) ──
     // A school registers ONCE (from index.html) using its School ID + the
@@ -100,8 +105,8 @@ public class School {
     private Boolean whatsappBanned;
 
     // Super-admin switch: lets THIS school link a SECOND WhatsApp number (two senders, each with its own daily
-    // limit) even when it has 500 students or fewer. Schools with more than 500 active students get it
-    // automatically (see WhatsAppService.isDualAllowed). null (never set / older rows) is treated as false.
+    // limit). It is available ONLY when the super admin enables it here (no automatic size-based rule).
+    // null (never set / older rows) is treated as false.
     private Boolean whatsappDual;
 
     private LocalDate registeredAt;
@@ -113,6 +118,10 @@ public class School {
     // ── DEPLOYMENT / BILLING (set by the super admin) ──
     // City the school is in (shown under the school name in the super-admin list).
     private String city;
+
+    // Contact number of the school (phone / WhatsApp) entered when the school is added.
+    @Column(name = "contact", length = 40)
+    private String contact;
 
     // true  = this school runs the OFFLINE desktop app
     // false/null = it uses the normal ONLINE app
@@ -153,4 +162,13 @@ public class School {
     private Long offlinePrice;
     private Long databasePrice;
     private Long whatsappPrice;
+
+    // Per-student rates (Rs) the super admin typed. The matching *Price above is rate x student limit,
+    // calculated by the super-admin screen; the rates are stored so editing a school shows them again.
+    @Column(name = "offline_rate")
+    private Long offlineRate;           // offline / hybrid app, Rs per student
+    @Column(name = "whatsapp_rate")
+    private Long whatsappRate;          // WhatsApp automation (first number), Rs per student
+    @Column(name = "whatsapp_dual_rate")
+    private Long whatsappDualRate;      // extra Rs per student when Dual WhatsApp is on
 }
