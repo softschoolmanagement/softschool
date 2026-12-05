@@ -171,4 +171,30 @@ public class School {
     private Long whatsappRate;          // WhatsApp automation (first number), Rs per student
     @Column(name = "whatsapp_dual_rate")
     private Long whatsappDualRate;      // extra Rs per student when Dual WhatsApp is on
+
+    // ── PER-STUDENT PLAN PRICING (current model) ──
+    // Plans no longer carry a price. The super admin types a rate per student for the school's type
+    // (online / hybrid / offline - only ONE of them is charged) plus an optional % discount on that rate:
+    //   planPrice = planRate x (1 - planDiscountPct / 100) x studentLimit
+    // e.g. Rs 10 per student with 40% off = Rs 6 per student x 300 students = Rs 1,800.
+    // null planRate = an older school still priced with the legacy fields above.
+    @Column(name = "plan_rate")
+    private Double planRate;
+    @Column(name = "plan_discount_pct")
+    private Double planDiscountPct;
+    @Column(name = "plan_price")
+    private Long planPrice;
+
+    // Flat (NOT per-student) price of the second WhatsApp number. whatsappPrice above is the WhatsApp
+    // total (first number + this), so the yearly total stays planPrice + whatsappPrice.
+    @Column(name = "whatsapp_dual_price")
+    private Long whatsappDualPrice;
+
+    // ── PAYMENT PROOF ──
+    // "pending" until the super admin uploads a payment screenshot, then "paid".
+    // The screenshot itself lives in school_payments (SchoolPayment) so the schools list stays small.
+    @Column(name = "payment_status", length = 16)
+    private String paymentStatus;
+    @Column(name = "payment_uploaded_at")
+    private Instant paymentUploadedAt;
 }
