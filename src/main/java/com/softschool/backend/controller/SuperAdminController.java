@@ -7,6 +7,7 @@ import com.softschool.backend.repository.AttendanceRepository;
 import com.softschool.backend.repository.DropoutStaffRecordRepository;
 import com.softschool.backend.repository.ExamDateSheetRepository;
 import com.softschool.backend.repository.ExamGradingRepository;
+import com.softschool.backend.repository.ExamRemarkRepository;
 import com.softschool.backend.repository.ExamPaperRepository;
 import com.softschool.backend.repository.ExamPaperResultRepository;
 import com.softschool.backend.repository.FinanceRepository;
@@ -72,6 +73,9 @@ public class SuperAdminController {
 
     @Autowired
     private ExamGradingRepository examGradingRepository;
+
+    @Autowired
+    private ExamRemarkRepository examRemarkRepository;
 
     @Autowired
     private com.softschool.backend.repository.TeacherFeedbackRepository teacherFeedbackRepository;
@@ -864,6 +868,7 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
             examPaperRepository.deleteBySchoolId(school.getSchoolId());
             examDateSheetRepository.deleteBySchoolId(school.getSchoolId());
             examGradingRepository.deleteBySchoolId(school.getSchoolId());
+            examRemarkRepository.deleteBySchoolId(school.getSchoolId());
             teacherFeedbackRepository.deleteBySchoolId(school.getSchoolId());
             schoolPaymentRepository.deleteBySchoolId(school.getSchoolId());
             schoolRepository.delete(school);

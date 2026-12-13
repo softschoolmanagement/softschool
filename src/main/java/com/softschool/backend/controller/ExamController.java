@@ -9,10 +9,12 @@ import com.softschool.backend.model.ExamDateSheetEntry;
 import com.softschool.backend.model.ExamGrading;
 import com.softschool.backend.model.ExamPaper;
 import com.softschool.backend.model.ExamPaperResult;
+import com.softschool.backend.model.ExamRemark;
 import com.softschool.backend.repository.ExamDateSheetRepository;
 import com.softschool.backend.repository.ExamGradingRepository;
 import com.softschool.backend.repository.ExamPaperRepository;
 import com.softschool.backend.repository.ExamPaperResultRepository;
+import com.softschool.backend.repository.ExamRemarkRepository;
 import com.softschool.backend.security.SchoolSessionService;
 import com.softschool.backend.service.ExamPictureService;
 import com.softschool.backend.service.ExamValidator;
@@ -80,6 +82,7 @@ public class ExamController {
     @Autowired private ExamPaperResultRepository resultRepository;
     @Autowired private ExamDateSheetRepository dateSheetRepository;
     @Autowired private ExamGradingRepository gradingRepository;
+    @Autowired private ExamRemarkRepository remarkRepository;
     @Autowired private PlanEnforcementService planEnforcementService;
     @Autowired private ExamPictureService pictures;
 
@@ -99,6 +102,9 @@ public class ExamController {
         Map<String, Object> results = new LinkedHashMap<>();
         for (ExamPaperResult r : resultRepository.findBySchoolId(sid)) results.put(r.getPaperId(), resultView(r));
         out.put("results", results);
+        Map<String, String> remarks = new LinkedHashMap<>();
+        for (ExamRemark r : remarkRepository.findBySchoolId(sid)) remarks.put(r.getStudentReg() + "|" + r.getSheetKey(), r.getRemark());
+        out.put("remarks", remarks);
         out.put("datesheet", dateSheetRepository.findBySchoolIdOrderByExamDateAscStartTimeAscIdAsc(sid)
                 .stream().map(this::dateSheetView).collect(Collectors.toList()));
         out.put("grading", gradingRepository.findBySchoolId(sid).map(this::gradingView).orElse(null));
@@ -321,6 +327,37 @@ public class ExamController {
         ExamGrading g = gradingRepository.findBySchoolId(sid).orElse(null);
         out.put("scale", g == null ? null : json(g.getScaleJson()));
         return ResponseEntity.ok(out);
+    }
+
+    // ---------------------------------------------------------------- teacher remarks
+
+    /** {id} only keeps the browser's offline queue entries apart; the record is found by the body. */
+    @Transactional
+    @PutMapping("/remarks/{id}")
+    public ResponseEntity<?> saveRemark(@PathVariable String id, @RequestBody JsonNode body, HttpServletRequest req) {
+        String sid = school(req);
+        if (sid == null) return unauthorized();
+        planEnforcementService.loadActiveSchool(sid);
+        String reg = body.path("reg").asText("").trim();
+        String sheet = body.path("sheet").asText("").trim();
+        String remark = body.path("remark").asText("").trim();
+        if (reg.isEmpty() || reg.length() > 100 || sheet.isEmpty() || sheet.length() > 250 || remark.length() > 300) {
+            return error(HttpStatus.BAD_REQUEST, "Invalid remark.");
+        }
+        ExamRemark r = remarkRepository.findBySchoolIdAndStudentRegAndSheetKey(sid, reg, sheet).orElse(null);
+        if (remark.isEmpty()) {
+            if (r != null) remarkRepository.delete(r);
+        } else {
+            if (r == null) {
+                r = new ExamRemark();
+                r.setSchoolId(sid);
+                r.setStudentReg(reg);
+                r.setSheetKey(sheet);
+            }
+            r.setRemark(remark);
+            remarkRepository.save(r);
+        }
+        return ResponseEntity.ok(Map.of("saved", true));
     }
 
     @Transactional
