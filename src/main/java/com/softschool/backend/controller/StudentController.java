@@ -93,7 +93,7 @@ public class StudentController {
         // out any column the frontend didn't happen to send in that request
         // (this is what was silently deleting student.photo on every edit).
         Student toSave;
-        // Set when an edit changes the father's name or CNIC — triggers the
+        // Set when an edit changes any sibling-detection field — triggers the
         // automatic sibling match below (SiblingLinkService).
         boolean fatherDetailsChanged = false;
         // Sibling group the student belonged to BEFORE this edit (the edit overwrites it).
@@ -109,12 +109,13 @@ public class StudentController {
                 planEnforcementService.requireFeature(incoming.getSchoolId(), PlanEnforcementService.FEATURE_STUDENTS);
                 toSave = existing;                     // the managed row already in the DB
                 oldSiblingGroupId = existing.getSiblingGroupId();
-                String oldFatherName = com.softschool.backend.service.SiblingLinkService.normalizeName(existing.getFatherFullName());
-                String oldFatherCnic = com.softschool.backend.service.SiblingLinkService.normalizeCnic(existing.getFatherCnic());
+                // The school's "How to detect siblings" fields (default: father name + CNIC).
+                java.util.List<String> matchFields = siblingLinkService.matchFieldsForSchool(incoming.getSchoolId());
+                java.util.List<String> oldMatch =
+                        com.softschool.backend.service.SiblingLinkService.matchValues(existing, matchFields);
                 copyUpdatableFields(incoming, toSave);  // overlay only the fields the form sent
-                fatherDetailsChanged =
-                        !java.util.Objects.equals(oldFatherName, com.softschool.backend.service.SiblingLinkService.normalizeName(toSave.getFatherFullName()))
-                        || !java.util.Objects.equals(oldFatherCnic, com.softschool.backend.service.SiblingLinkService.normalizeCnic(toSave.getFatherCnic()));
+                fatherDetailsChanged = !oldMatch.equals(
+                        com.softschool.backend.service.SiblingLinkService.matchValues(toSave, matchFields));
             } else {
                 // Genuinely new student: enforce both the "students" feature
                 // lock and the plan's studentLimit (Security Audit #2 — this
@@ -133,8 +134,8 @@ public class StudentController {
 
         Student saved = studentRepository.save(toSave);
 
-        // Father name / CNIC just changed: if another active student of this
-        // school has the same father name AND CNIC, link them as siblings.
+        // A sibling-detection field just changed: if another active student of
+        // this school matches on all of the school's chosen fields, link them.
         // A failure here must never fail the student save itself.
         if (fatherDetailsChanged) {
             try {

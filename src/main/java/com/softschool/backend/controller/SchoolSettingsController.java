@@ -511,6 +511,24 @@ public class SchoolSettingsController {
             }
         }
 
+        // "How to detect siblings": built-in keys (SiblingLinkService.MATCH_BUILTINS) or custom_* keys.
+        JsonNode siblingMatch = root.get("siblingMatch");
+        if (siblingMatch != null && !siblingMatch.isNull()) {
+            if (!siblingMatch.isArray()) throw new IllegalArgumentException("siblingMatch must be an array.");
+            if (siblingMatch.size() > com.softschool.backend.service.SiblingLinkService.MAX_MATCH_FIELDS) {
+                throw new IllegalArgumentException("At most "
+                        + com.softschool.backend.service.SiblingLinkService.MAX_MATCH_FIELDS
+                        + " fields can be used to detect siblings.");
+            }
+            for (JsonNode k : siblingMatch) {
+                String key = k.isTextual() ? k.asText() : "";
+                if (!com.softschool.backend.service.SiblingLinkService.MATCH_BUILTINS.contains(key)
+                        && !CUSTOM_KEY.matcher(key).matches()) {
+                    throw new IllegalArgumentException("Unknown sibling detection field: " + key);
+                }
+            }
+        }
+
         JsonNode deleted = root.get("deleted");
         if (deleted != null && !deleted.isNull()) {
             if (!deleted.isArray()) throw new IllegalArgumentException("deleted must be an array.");
