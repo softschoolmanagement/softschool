@@ -138,6 +138,16 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
                                                @Param("id") Long id,
                                                @Param("cnicDigits") String cnicDigits);
 
+    // Every column a school may choose in "How to detect siblings", for the OTHER active
+    // students of the school — no photo / certificate blobs. Order of columns:
+    // id, fatherFullName, fatherCnic, guardianName, guardianCnic, phone1, phone2,
+    // permanentAddress, mailingAddress, customFields.
+    @Query("select s.id, s.fatherFullName, s.fatherCnic, s.guardianName, s.guardianCnic, " +
+           "s.phone1, s.phone2, s.permanentAddress, s.mailingAddress, s.customFields " +
+           "from Student s where s.schoolId = :schoolId and s.id <> :id " +
+           "and (s.status is null or lower(s.status) = 'active')")
+    List<Object[]> findActiveSiblingMatchColumns(@Param("schoolId") String schoolId, @Param("id") Long id);
+
     List<Student> findBySchoolIdAndSiblingGroupId(String schoolId, String siblingGroupId);
 
     @Query("select s.siblingGroupId from Student s where s.schoolId = :schoolId and s.siblingGroupId is not null")
