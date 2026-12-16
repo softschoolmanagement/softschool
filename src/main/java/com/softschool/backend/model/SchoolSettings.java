@@ -75,6 +75,9 @@ public class SchoolSettings {
     // [{"key":"regNo","label":"Student ID"}, ...]. key = a Student field. null = the default four.
     @Column(columnDefinition = "TEXT")
     private String voucherStudentFields;
+    // Pay Bill: one payment can cover every sibling (same siblingGroupId). Off = each child paid
+    // separately. null on old rows = off.
+    private Boolean siblingCombinedPay = false;
 
     // ── Global Pay Variables ─────────────────────
     private String  payPenaltyType = "percent"; // "percent" | "fixed"
@@ -384,6 +387,14 @@ public class SchoolSettings {
 
     public void setVoucherStudentFields(String voucherStudentFields) {
         this.voucherStudentFields = voucherStudentFields;
+    }
+
+    public Boolean getSiblingCombinedPay() {
+        return siblingCombinedPay;
+    }
+
+    public void setSiblingCombinedPay(Boolean siblingCombinedPay) {
+        this.siblingCombinedPay = siblingCombinedPay;
     }
 
     public Integer getLateFeeGrace() {
