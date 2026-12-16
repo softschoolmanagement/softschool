@@ -60,6 +60,22 @@ public class SchoolSettings {
     // behind the calendar). 0 = rule switched off.
     private Integer billingCutoffDay = 25;
 
+    // ── Voucher printing ─────────────────────────
+    // voucherCopies: labelled copies printed for each voucher, 1-4
+    //   (1 Student / 2 + School / 3 + Bank / 4 + Office).
+    // voucherPages: A4 pages those copies are shared out over, 1..voucherCopies.
+    // NULL on rows created before these columns existed = 2 copies on 1 page (the old layout).
+    private Integer voucherCopies = 2;
+    private Integer voucherPages = 1;
+    // JSON array of the copy names, in print order, e.g. ["Student Copy","School Copy","Bank Copy","Office Copy"].
+    // null = the default names.
+    @Column(length = 400)
+    private String voucherCopyNames;
+    // JSON array of the student details printed on the voucher, in order:
+    // [{"key":"regNo","label":"Student ID"}, ...]. key = a Student field. null = the default four.
+    @Column(columnDefinition = "TEXT")
+    private String voucherStudentFields;
+
     // ── Global Pay Variables ─────────────────────
     private String  payPenaltyType = "percent"; // "percent" | "fixed"
     private Double  payPenaltyValue = 3.0;
@@ -336,6 +352,38 @@ public class SchoolSettings {
 
     public void setBillingCutoffDay(Integer billingCutoffDay) {
         this.billingCutoffDay = billingCutoffDay;
+    }
+
+    public Integer getVoucherCopies() {
+        return voucherCopies;
+    }
+
+    public void setVoucherCopies(Integer voucherCopies) {
+        this.voucherCopies = voucherCopies;
+    }
+
+    public Integer getVoucherPages() {
+        return voucherPages;
+    }
+
+    public void setVoucherPages(Integer voucherPages) {
+        this.voucherPages = voucherPages;
+    }
+
+    public String getVoucherCopyNames() {
+        return voucherCopyNames;
+    }
+
+    public void setVoucherCopyNames(String voucherCopyNames) {
+        this.voucherCopyNames = voucherCopyNames;
+    }
+
+    public String getVoucherStudentFields() {
+        return voucherStudentFields;
+    }
+
+    public void setVoucherStudentFields(String voucherStudentFields) {
+        this.voucherStudentFields = voucherStudentFields;
     }
 
     public Integer getLateFeeGrace() {
