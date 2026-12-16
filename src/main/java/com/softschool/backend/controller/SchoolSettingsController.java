@@ -187,6 +187,31 @@ public class SchoolSettingsController {
         if (incoming.getLateFeeIntervalDays() != null && incoming.getLateFeeIntervalDays() > 0) settings.setLateFeeIntervalDays(incoming.getLateFeeIntervalDays());
         if (incoming.getBillingCutoffDay() != null && incoming.getBillingCutoffDay() >= 0 && incoming.getBillingCutoffDay() <= 31) settings.setBillingCutoffDay(incoming.getBillingCutoffDay());
 
+        // Voucher printing: only written when the request carries them (an older client
+        // cannot blank them out). Copies 1-4; pages 1..copies.
+        if (incoming.getVoucherCopies() != null && incoming.getVoucherCopies() >= 1 && incoming.getVoucherCopies() <= 4) {
+            settings.setVoucherCopies(incoming.getVoucherCopies());
+        }
+        if (incoming.getVoucherPages() != null && incoming.getVoucherPages() >= 1) {
+            int copies = settings.getVoucherCopies() != null ? settings.getVoucherCopies() : 2;
+            settings.setVoucherPages(Math.min(incoming.getVoucherPages(), copies));
+        }
+        // Copy names and the student details shown on the voucher (JSON, checked below).
+        if (incoming.getVoucherCopyNames() != null && !incoming.getVoucherCopyNames().isBlank()) {
+            try {
+                settings.setVoucherCopyNames(validateVoucherCopyNames(incoming.getVoucherCopyNames()));
+            } catch (IllegalArgumentException e) {
+                return ResponseEntity.badRequest().build();
+            }
+        }
+        if (incoming.getVoucherStudentFields() != null && !incoming.getVoucherStudentFields().isBlank()) {
+            try {
+                settings.setVoucherStudentFields(validateVoucherStudentFields(incoming.getVoucherStudentFields()));
+            } catch (IllegalArgumentException e) {
+                return ResponseEntity.badRequest().build();
+            }
+        }
+
         // New Admission form: mandatory switches + field edits.
         // Only written when the request carries them, so an older client (or a replayed
         // offline row) that does not know about these columns cannot blank them out.
@@ -438,6 +463,46 @@ public class SchoolSettingsController {
      * compactly. Throws IllegalArgumentException with a readable message when it is wrong.
      * The frontend validates the same rules; this is the guard against a hand-made request.
      */
+    private static final Pattern VOUCHER_FIELD_KEY = Pattern.compile("^[A-Za-z][A-Za-z0-9]{0,39}$");
+
+    /** ["Student Copy", ...] — 1 to 4 names, each 1-40 characters. Returns it re-serialised. */
+    private String validateVoucherCopyNames(String raw) {
+        try {
+            JsonNode node = JSON.readTree(raw);
+            if (node == null || !node.isArray() || node.size() < 1 || node.size() > 4) throw new IllegalArgumentException("copy names");
+            for (JsonNode n : node) {
+                if (!n.isTextual()) throw new IllegalArgumentException("copy name");
+                String v = n.asText().trim();
+                if (v.isEmpty() || v.length() > 40) throw new IllegalArgumentException("copy name length");
+            }
+            return JSON.writeValueAsString(node);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("copy names json");
+        }
+    }
+
+    /** [{"key":"regNo","label":"Student ID"}, ...] — up to 16 entries; key is a field name,
+     *  label 1-40 characters. Returns it re-serialised. */
+    private String validateVoucherStudentFields(String raw) {
+        try {
+            JsonNode node = JSON.readTree(raw);
+            if (node == null || !node.isArray() || node.size() > 16) throw new IllegalArgumentException("student fields");
+            for (JsonNode n : node) {
+                if (!n.isObject() || !n.path("key").isTextual() || !n.path("label").isTextual()) throw new IllegalArgumentException("student field");
+                if (!VOUCHER_FIELD_KEY.matcher(n.path("key").asText()).matches()) throw new IllegalArgumentException("student field key");
+                String label = n.path("label").asText().trim();
+                if (label.isEmpty() || label.length() > 40) throw new IllegalArgumentException("student field label");
+            }
+            return JSON.writeValueAsString(node);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("student fields json");
+        }
+    }
+
     private String validateAdmissionFieldConfig(String raw) {
         if (raw.length() > MAX_ADMISSION_CONFIG_CHARS) {
             throw new IllegalArgumentException("Admission field configuration is too large.");
