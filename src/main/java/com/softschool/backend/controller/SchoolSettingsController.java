@@ -466,7 +466,8 @@ public class SchoolSettingsController {
      * compactly. Throws IllegalArgumentException with a readable message when it is wrong.
      * The frontend validates the same rules; this is the guard against a hand-made request.
      */
-    private static final Pattern VOUCHER_FIELD_KEY = Pattern.compile("^[A-Za-z][A-Za-z0-9]{0,39}$");
+    // A built-in Student field name, or one of the school's own admission-form fields (custom_…).
+    private static final Pattern VOUCHER_FIELD_KEY = Pattern.compile("^([A-Za-z][A-Za-z0-9]{0,39}|custom_[a-z0-9_]{1,50})$");
 
     /** ["Student Copy", ...] — 1 to 4 names, each 1-40 characters. Returns it re-serialised. */
     private String validateVoucherCopyNames(String raw) {
