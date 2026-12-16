@@ -74,7 +74,7 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
             "s.status, s.graduatedDate, s.graduatedYear, s.graduatedClass, s.graduatedSection, " +
             "s.siblingGroupId, s.isSibling, s.siblingOf, s.hasSiblings, s.droppedDate, " +
             "s.arrears, s.voucherCustomFees, s.voucherCustomFeesMonth, s.voucherBulkDiscount, " +
-            "s.voucherNote, " +
+            "s.voucherNote, s.customFields, " +
              "case when s.photo is not null and length(s.photo) > 0 then true else false end, " +
              // New uploads are short managed paths.  Do not select legacy
              // base64 data into the list response; the photo endpoint serves
