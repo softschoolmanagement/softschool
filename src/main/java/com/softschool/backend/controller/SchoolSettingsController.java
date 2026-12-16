@@ -196,6 +196,9 @@ public class SchoolSettingsController {
             int copies = settings.getVoucherCopies() != null ? settings.getVoucherCopies() : 2;
             settings.setVoucherPages(Math.min(incoming.getVoucherPages(), copies));
         }
+        // Sibling payments: only written when the request carries it.
+        if (incoming.getSiblingCombinedPay() != null) settings.setSiblingCombinedPay(incoming.getSiblingCombinedPay());
+
         // Copy names and the student details shown on the voucher (JSON, checked below).
         if (incoming.getVoucherCopyNames() != null && !incoming.getVoucherCopyNames().isBlank()) {
             try {
