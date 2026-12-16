@@ -103,6 +103,10 @@ public class StudentListDTO {
     private Double voucherBulkDiscount;
     private String voucherNote;
 
+    /** Values of the school's own admission-form fields (small JSON text, e.g.
+     *  {"custom_bus_route":"Route 4"}). Fees & Finance prints them on vouchers. */
+    private String customFields;
+
     /** True when this student has a photo on file, without shipping it. */
     private Boolean hasPhoto;
 
@@ -131,7 +135,7 @@ public class StudentListDTO {
             String graduatedSection, String siblingGroupId, Boolean isSibling,
             String siblingOf, String hasSiblings, String droppedDate, Double arrears,
             Boolean voucherCustomFees, String voucherCustomFeesMonth,
-             Double voucherBulkDiscount, String voucherNote, Boolean hasPhoto,
+             Double voucherBulkDiscount, String voucherNote, String customFields, Boolean hasPhoto,
              String photoPath) {
         this.id = id;
         this.regNo = regNo;
@@ -185,6 +189,7 @@ public class StudentListDTO {
         this.voucherCustomFeesMonth = voucherCustomFeesMonth;
         this.voucherBulkDiscount = voucherBulkDiscount;
         this.voucherNote = voucherNote;
+        this.customFields = customFields;
         this.hasPhoto = hasPhoto;
         this.photoPath = photoPath;
     }
