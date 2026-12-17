@@ -103,6 +103,13 @@ public class StudentController {
                     .findByRegNoAndSchoolId(incoming.getRegNo(), incoming.getSchoolId())
                     .orElse(null);
 
+            if (existing != null && Boolean.TRUE.equals(incoming.getNewAdmission())) {
+                // A new admission with a hand-typed registration number that is
+                // already taken: refuse it rather than overwrite the other student.
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(errorBody(
+                        "Registration number " + incoming.getRegNo()
+                        + " is already used by another student. Enter a different one."));
+            }
             if (existing != null) {
                 // Editing an existing student doesn't change headcount, so
                 // only the feature lock applies here — not the seat limit.
