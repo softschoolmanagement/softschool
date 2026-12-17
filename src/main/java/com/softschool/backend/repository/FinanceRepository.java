@@ -85,4 +85,7 @@ public interface FinanceRepository extends JpaRepository<Finance, Long> {
     // ---- Same idea, for every SALARY/ADVANCE row that carries this exact
     // staffId, for one school — used by the same cascade for staff. ----
     List<Finance> findBySchoolIdAndStaffId(String schoolId, String staffId);
+
+    // ---- BACKUP: every finance row of every type for one school (BackupController) ----
+    List<Finance> findBySchoolId(String schoolId);
 }

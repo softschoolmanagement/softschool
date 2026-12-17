@@ -21,4 +21,7 @@ public interface ExamResultRepository extends JpaRepository<ExamResult, Long> {
     Optional<ExamResult> findBySchoolIdAndRegNoAndSessionAndTerm(String schoolId, String regNo, String session, String term);
 
     long deleteBySchoolId(String schoolId);
+
+    /** BACKUP: every exam result of the school (BackupController). */
+    List<ExamResult> findBySchoolId(String schoolId);
 }
