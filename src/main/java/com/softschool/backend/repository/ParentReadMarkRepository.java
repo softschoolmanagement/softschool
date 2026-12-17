@@ -12,4 +12,7 @@ public interface ParentReadMarkRepository extends JpaRepository<ParentReadMark, 
     List<ParentReadMark> findBySchoolIdAndPhone(String schoolId, String phone);
 
     long deleteBySchoolId(String schoolId);
+
+    /** BACKUP: every row of the school (BackupService). */
+    List<ParentReadMark> findBySchoolId(String schoolId);
 }

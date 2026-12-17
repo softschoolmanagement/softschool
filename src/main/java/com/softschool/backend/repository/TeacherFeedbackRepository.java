@@ -17,4 +17,7 @@ public interface TeacherFeedbackRepository extends JpaRepository<TeacherFeedback
     long countByIdGreaterThan(Long id);
 
     long deleteBySchoolId(String schoolId);
+
+    /** BACKUP: every row of the school (BackupService). */
+    List<TeacherFeedback> findBySchoolId(String schoolId);
 }

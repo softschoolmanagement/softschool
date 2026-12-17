@@ -11,4 +11,7 @@ public interface ParentLinkedChildRepository extends JpaRepository<ParentLinkedC
     boolean existsBySchoolIdAndPhoneAndRegNo(String schoolId, String phone, String regNo);
 
     long deleteBySchoolId(String schoolId);
+
+    /** BACKUP: every row of the school (BackupService). */
+    List<ParentLinkedChild> findBySchoolId(String schoolId);
 }
