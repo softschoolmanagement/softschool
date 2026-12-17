@@ -1,6 +1,7 @@
 package com.softschool.backend.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.Data;
 import java.util.Date;
@@ -197,4 +198,14 @@ public class Student {
     @Lob
     @Column(columnDefinition = "LONGTEXT")
     private String customFields;
+
+    // Not stored. Sent as true by the admission form when the school has chosen to type
+    // registration numbers by hand (Edit Admission Form -> "Registration & Roll Numbers").
+    // It tells the server this request is a BRAND-NEW admission, so if the typed
+    // registration number already belongs to another student of the school, the save is
+    // refused with 409 instead of being merged onto (and overwriting) that student.
+    // WRITE_ONLY: read from requests, never written into responses.
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    private Boolean newAdmission;
 }
