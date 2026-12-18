@@ -60,6 +60,11 @@ public class Staff {
     private String category;
     private String role;
 
+    // Optional free-text role for Teaching staff (e.g. "Head of Science").
+    // Deliberately separate from the legacy `role` field above, which the
+    // frontend treats as a Non-Teaching marker.
+    private String teacherRole;
+
     private double salary;
     private String phone;
     private String gender;
