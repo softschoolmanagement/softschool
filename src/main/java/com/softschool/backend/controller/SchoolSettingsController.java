@@ -32,6 +32,8 @@ import java.util.regex.Pattern;
  *   PUT   /api/settings/{schoolId}/timing  -> "Save" button (Attendance Setting tab: auto-save times + daily absent notice, saved separately)
  *   PUT   /api/settings/{schoolId}/language-> admin portal language ("en" | "ur"), saved on its own so the
  *                                             Settings page can apply it the moment it is picked
+ *   PUT   /api/settings/{schoolId}/portals -> Settings > Portals (Accountant, Receptionist ...): the pages
+ *                                             and features each portal may use, saved on its own
  *   GET   /api/settings/{schoolId}/classes -> just the class fee structure grid
  *   POST  /api/settings/{schoolId}/reset   -> "Reset" button (restores defaults for that school)
  *
@@ -64,6 +66,15 @@ public class SchoolSettingsController {
             // Fee fields: a school can rename them or hide the ones it does not charge.
             "standardFee", "admissionFee", "transportFee", "arrears",
             "tuitionDiscount", "transportDiscount", "siblingDiscount", "netPayable");
+
+    // ── Portals (Settings > Portals): same limits as settings.js and local-api.js ──
+    private static final int MAX_PORTAL_CONFIG_CHARS = 100_000;
+    private static final int MAX_PORTALS            = 50;
+    private static final int MAX_PORTAL_NAME_LEN    = 40;
+    private static final int MAX_PORTAL_PAGES       = 30;
+    private static final int MAX_PORTAL_FEATURES    = 40;
+    private static final Pattern PORTAL_ID  = Pattern.compile("^prt_[a-z0-9]{4,40}$");
+    private static final Pattern PORTAL_KEY = Pattern.compile("^[a-z][A-Za-z0-9]{0,39}$");
 
     private final SchoolSettingsRepository repository;
     private final StudentRepository studentRepository;
@@ -228,6 +239,17 @@ public class SchoolSettingsController {
         if (incoming.getAdmissionFieldConfig() != null && !incoming.getAdmissionFieldConfig().isBlank()) {
             try {
                 settings.setAdmissionFieldConfig(validateAdmissionFieldConfig(incoming.getAdmissionFieldConfig()));
+            } catch (IllegalArgumentException e) {
+                return ResponseEntity.badRequest().build();
+            }
+        }
+
+        // Portals: only written when the request carries them. The Settings page saves
+        // portals through /portals; this path is for the hybrid (offline) upload, which
+        // sends the whole settings row, including portals made while offline.
+        if (incoming.getPortalConfig() != null && !incoming.getPortalConfig().isBlank()) {
+            try {
+                settings.setPortalConfig(validatePortalConfig(incoming.getPortalConfig()));
             } catch (IllegalArgumentException e) {
                 return ResponseEntity.badRequest().build();
             }
@@ -411,6 +433,118 @@ public class SchoolSettingsController {
         settings.setSchoolId(schoolId);
         settings.setLanguage(language);
         return ResponseEntity.ok(repository.save(settings));
+    }
+
+    /**
+     * PUT /api/settings/{schoolId}/portals — Settings > Portals.
+     *
+     * Body: { "config": "{\"version\":1,\"portals\":[ ... ]}" } — the whole list of portals,
+     * so creating, editing and deleting a portal are all the same save. Its own route so
+     * saving a portal never pushes half-edited values from the other tabs.
+     * Returns the full settings row, like /timing.
+     */
+    @PutMapping("/{schoolId}/portals")
+    public ResponseEntity<?> savePortals(@PathVariable String schoolId,
+                                         @RequestBody Map<String, String> body) {
+        planEnforcementService.requireFeature(schoolId, PlanEnforcementService.FEATURE_SETTINGS);
+        String raw = body == null ? null : body.get("config");
+        if (raw == null || raw.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", "config is required."));
+        }
+        String clean;
+        try {
+            clean = validatePortalConfig(raw);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", e.getMessage()));
+        }
+        SchoolSettings settings = repository.findBySchoolId(schoolId).orElseGet(() -> {
+            SchoolSettings fresh = new SchoolSettings();
+            fresh.setSchoolId(schoolId);
+            return fresh;
+        });
+        settings.setSchoolId(schoolId);
+        settings.setPortalConfig(clean);
+        return ResponseEntity.ok(repository.save(settings));
+    }
+
+    /**
+     * Checks the portal JSON and returns it re-serialized with only the known fields.
+     * Page and feature keys are checked by shape, not against a fixed list, so a newer
+     * frontend can offer a new page without a server release. Throws
+     * IllegalArgumentException with a readable message when it is wrong.
+     */
+    private String validatePortalConfig(String raw) {
+        if (raw.length() > MAX_PORTAL_CONFIG_CHARS) {
+            throw new IllegalArgumentException("Portal configuration is too large.");
+        }
+        JsonNode root;
+        try {
+            root = JSON.readTree(raw);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Portal configuration is not valid JSON.");
+        }
+        if (root == null || !root.isObject() || !root.path("portals").isArray()) {
+            throw new IllegalArgumentException("Portal configuration must be an object with a portals list.");
+        }
+        JsonNode portals = root.get("portals");
+        if (portals.size() > MAX_PORTALS) {
+            throw new IllegalArgumentException("At most " + MAX_PORTALS + " portals are allowed.");
+        }
+        com.fasterxml.jackson.databind.node.ObjectNode out = JSON.createObjectNode();
+        out.put("version", 1);
+        com.fasterxml.jackson.databind.node.ArrayNode outList = out.putArray("portals");
+        java.util.HashSet<String> ids = new java.util.HashSet<>();
+        java.util.HashSet<String> names = new java.util.HashSet<>();
+        for (JsonNode p : portals) {
+            if (!p.isObject()) throw new IllegalArgumentException("Invalid portal.");
+            String id = p.path("id").asText("");
+            if (!PORTAL_ID.matcher(id).matches() || !ids.add(id)) {
+                throw new IllegalArgumentException("Invalid or duplicate portal id.");
+            }
+            String name = p.path("name").asText("").replaceAll("\\s+", " ").trim();
+            if (name.isEmpty() || name.length() > MAX_PORTAL_NAME_LEN) {
+                throw new IllegalArgumentException("Portal name must be 1-" + MAX_PORTAL_NAME_LEN + " characters.");
+            }
+            if (!names.add(name.toLowerCase())) {
+                throw new IllegalArgumentException("Two portals have the same name.");
+            }
+            JsonNode pages = p.get("pages");
+            if (pages == null || !pages.isObject() || pages.size() < 1 || pages.size() > MAX_PORTAL_PAGES) {
+                throw new IllegalArgumentException("A portal needs 1-" + MAX_PORTAL_PAGES + " pages.");
+            }
+            com.fasterxml.jackson.databind.node.ObjectNode item = outList.addObject();
+            item.put("id", id);
+            item.put("name", name);
+            com.fasterxml.jackson.databind.node.ObjectNode outPages = item.putObject("pages");
+            Iterator<Map.Entry<String, JsonNode>> it = pages.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                JsonNode features = e.getValue();
+                if (!PORTAL_KEY.matcher(e.getKey()).matches() || features == null || !features.isArray()
+                        || features.size() < 1 || features.size() > MAX_PORTAL_FEATURES) {
+                    throw new IllegalArgumentException("Each page needs 1-" + MAX_PORTAL_FEATURES + " features.");
+                }
+                java.util.LinkedHashSet<String> unique = new java.util.LinkedHashSet<>();
+                for (JsonNode f : features) {
+                    if (!f.isTextual() || !PORTAL_KEY.matcher(f.asText()).matches()) {
+                        throw new IllegalArgumentException("Invalid feature key.");
+                    }
+                    unique.add(f.asText());
+                }
+                com.fasterxml.jackson.databind.node.ArrayNode outFeatures = outPages.putArray(e.getKey());
+                unique.forEach(outFeatures::add);
+            }
+            for (String stamp : new String[] { "createdAt", "updatedAt" }) {
+                JsonNode v = p.get(stamp);
+                if (v != null && v.isTextual() && v.asText().length() <= 40) item.put(stamp, v.asText());
+            }
+        }
+        try {
+            return JSON.writeValueAsString(out);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Portal configuration could not be saved.");
+        }
     }
 
     /**
@@ -714,9 +848,13 @@ public class SchoolSettingsController {
     @PostMapping("/{schoolId}/reset")
     public ResponseEntity<SchoolSettings> reset(@PathVariable String schoolId) {
         planEnforcementService.requireFeature(schoolId, PlanEnforcementService.FEATURE_SETTINGS);
+        // Portals are not "settings defaults" (they are the roles the school made), so a
+        // reset keeps them, the same way the offline app does.
+        String keptPortals = repository.findBySchoolId(schoolId).map(SchoolSettings::getPortalConfig).orElse(null);
         repository.deleteBySchoolId(schoolId);
         SchoolSettings fresh = new SchoolSettings();
         fresh.setSchoolId(schoolId);
+        fresh.setPortalConfig(keptPortals);
         return ResponseEntity.ok(repository.save(fresh));
     }
 }
