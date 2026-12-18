@@ -46,6 +46,9 @@ public class SchoolAuthFilter extends OncePerRequestFilter {
     private TeacherAccessGuard teacherAccessGuard;
 
     @Autowired
+    private PortalAccessGuard portalAccessGuard;
+
+    @Autowired
     private com.softschool.backend.repository.SchoolRepository schoolRepository;
 
     // school -> [blocked(1/0), offlineOnly(1/0), checkedAtMillis]; refreshed every 15 s so a block takes effect almost at once
@@ -155,6 +158,16 @@ public class SchoolAuthFilter extends OncePerRequestFilter {
             String denied = teacherAccessGuard.violation(principal, request.getMethod(), request.getRequestURI(), null);
             if (denied != null) {
                 writeError(response, HttpServletResponse.SC_FORBIDDEN, denied);
+                return;
+            }
+        }
+
+        // Staff portal sessions (Accountant, Receptionist ...): see PortalAccessGuard.
+        if (PortalAccessGuard.isPortal(principal)) {
+            String denied = portalAccessGuard.violation(principal, request.getMethod(), request.getRequestURI());
+            if (denied != null) {
+                writeError(response, "portal_session_ended".equals(denied)
+                        ? HttpServletResponse.SC_UNAUTHORIZED : HttpServletResponse.SC_FORBIDDEN, denied);
                 return;
             }
         }
