@@ -120,7 +120,8 @@ public class SchoolAuthController {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(errorBody("This School ID is already registered. Please login instead."));
         }
-        if (schoolRepository.existsByUsernameIgnoreCase(username)) {
+        if (schoolRepository.existsByUsernameIgnoreCase(username)
+                || staffRepository.existsByPortalUsernameIgnoreCase(username)) {   // staff portal sign-in names count too
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(errorBody("That username is already taken. Try another one."));
         }

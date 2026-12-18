@@ -67,7 +67,17 @@ public class StaffController {
     @Autowired
     private StudentCacheService studentCache;
 
+    @Autowired
+    private com.softschool.backend.repository.SchoolRepository schoolRepository;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    // ── Portal accounts (Staff Management > Portal Access) ──
+    // Same limits as manage-staff.js. Usernames: 4-30 letters, digits, dot, dash, underscore.
+    private static final java.util.regex.Pattern PORTAL_USERNAME = java.util.regex.Pattern.compile("^[A-Za-z0-9._-]{4,30}$");
+    private static final java.util.regex.Pattern PORTAL_KEY = java.util.regex.Pattern.compile("^[a-z][A-Za-z0-9]{0,39}$");
+    private static final int PORTAL_PASSWORD_MIN = 8;
+    private static final int PORTAL_PASSWORD_MAX = 128;
 
     @PostMapping
     public ResponseEntity<?> save(@RequestBody Staff staff) {
@@ -96,11 +106,25 @@ public class StaffController {
                 .map(existing -> {
                     staff.setId(existing.getId());
                     staff.setPasswordHash(existing.getPasswordHash()); // not part of the JSON; keep it
+                    // The portal account is only changed through /{staffId}/portal-account,
+                    // so an ordinary save (or a stale copy from the offline app) keeps it.
+                    staff.setPortalId(existing.getPortalId());
+                    staff.setPortalAccess(existing.getPortalAccess());
+                    staff.setPortalUsername(existing.getPortalUsername());
+                    staff.setPortalPasswordHash(existing.getPortalPasswordHash());
                     reactivating[0] = Boolean.TRUE.equals(existing.getArchived())
                             && !Boolean.TRUE.equals(staff.getArchived());
                     return false;
                 })
                 .orElse(true);
+
+        if (isNew) {
+            // A new staff row never brings a portal account with it: see /{staffId}/portal-account.
+            staff.setPortalId(null);
+            staff.setPortalAccess(null);
+            staff.setPortalUsername(null);
+            staff.setPortalPasswordHash(null);
+        }
 
         // New hires count against staffLimit + the "staff" feature lock;
         // edits to an existing staff row don't change headcount, so they
@@ -170,6 +194,196 @@ public class StaffController {
                 })
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(Collections.singletonMap("error", "Teacher ID not found.")));
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  PORTAL ACCOUNTS  (Staff Management > Add / Edit > Portal Access)
+    //
+    //   GET    /api/staff/portal-username-available?schoolId=&username=[&staffId=]
+    //            -> { "available": true }  or  { "available": false, "reason": "taken" | "invalid" }
+    //   PUT    /api/staff/{staffId}/portal-account?schoolId=
+    //            body { "portalId": "prt_..", "access": "{\"add\":{..},\"remove\":{..}}",
+    //                   "username": "ali.accounts", "password": "..." (optional when one is already set) }
+    //   DELETE /api/staff/{staffId}/portal-account?schoolId=   -> takes the portal away
+    //
+    // A username is "taken" when ANY school already uses it, either as a staff portal
+    // username or as a school's own login username - so one sign-in name always means
+    // exactly one account. Teacher sessions cannot reach these routes (TeacherAccessGuard).
+    // Passwords are only ever compared with their own account's hash; there is no
+    // "password already used" check, because answering it would reveal another
+    // account's password.
+    // ═══════════════════════════════════════════════════════════════════
+
+    /** Is this sign-in name free? Used while the admin types, before saving. */
+    @GetMapping("/portal-username-available")
+    public ResponseEntity<?> portalUsernameAvailable(@RequestParam String schoolId,
+                                                     @RequestParam String username,
+                                                     @RequestParam(required = false) String staffId) {
+        String name = username == null ? "" : username.trim();
+        Map<String, Object> out = new HashMap<>();
+        if (!PORTAL_USERNAME.matcher(name).matches()) {
+            out.put("available", false);
+            out.put("reason", "invalid");
+            return ResponseEntity.ok(out);
+        }
+        boolean taken = portalUsernameTaken(name, schoolId, staffId);
+        out.put("available", !taken);
+        if (taken) out.put("reason", "taken");
+        return ResponseEntity.ok(out);
+    }
+
+    private boolean portalUsernameTaken(String username, String schoolId, String staffId) {
+        if (schoolRepository.existsByUsernameIgnoreCase(username)) return true;
+        Staff owner = staffRepository.findByPortalUsernameIgnoreCase(username).orElse(null);
+        if (owner == null) return false;
+        // The name belongs to the very staff member being edited: not "taken".
+        boolean self = schoolId != null && schoolId.equals(owner.getSchoolId())
+                && staffId != null && staffId.equalsIgnoreCase(owner.getStaffId());
+        return !self;
+    }
+
+    /** Gives a staff member a portal (or changes it): portal, own changes, username, password. */
+    @PutMapping("/{staffId}/portal-account")
+    @Transactional
+    public ResponseEntity<?> savePortalAccount(@PathVariable String staffId,
+                                               @RequestParam String schoolId,
+                                               @RequestBody Map<String, Object> body) {
+        if (isBlank(schoolId)) return badRequest("schoolId query parameter is required.");
+        planEnforcementService.requireFeature(schoolId, PlanEnforcementService.FEATURE_STAFF);
+        Staff staff = staffRepository.findByStaffIdAndSchoolId(staffId, schoolId).orElse(null);
+        if (staff == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody("staff_not_found"));
+        }
+
+        String portalId = str(body, "portalId");
+        if (isBlank(portalId) || !schoolHasPortal(schoolId, portalId.trim())) {
+            return badRequest("portal_not_found");
+        }
+
+        String access;
+        try {
+            access = cleanPortalAccess(body == null ? null : body.get("access"));
+        } catch (IllegalArgumentException e) {
+            return badRequest("bad_access");
+        }
+
+        String username = str(body, "username");
+        username = username == null ? "" : username.trim();
+        if (!PORTAL_USERNAME.matcher(username).matches()) {
+            return badRequest("bad_username");
+        }
+        if (portalUsernameTaken(username, schoolId, staffId)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(errorBody("username_taken"));
+        }
+
+        String password = str(body, "password");
+        boolean hasPassword = staff.getPortalPasswordHash() != null && !staff.getPortalPasswordHash().isEmpty();
+        if (password != null && !password.isEmpty()) {
+            if (password.length() < PORTAL_PASSWORD_MIN || password.length() > PORTAL_PASSWORD_MAX) {
+                return badRequest("bad_password");
+            }
+            staff.setPortalPasswordHash(com.softschool.backend.security.PasswordHashUtil.hash(password));
+        } else if (!hasPassword) {
+            return badRequest("password_required");
+        }
+
+        staff.setPortalId(portalId.trim());
+        staff.setPortalAccess(access);
+        staff.setPortalUsername(username);
+        try {
+            staffRepository.saveAndFlush(staff);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            // Another admin took the same name a moment ago (unique index on portalUsername).
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(errorBody("username_taken"));
+        }
+        return ResponseEntity.ok(portalAccountView(staff));
+    }
+
+    /** Takes the portal away from this staff member (username and password are cleared too). */
+    @DeleteMapping("/{staffId}/portal-account")
+    @Transactional
+    public ResponseEntity<?> deletePortalAccount(@PathVariable String staffId, @RequestParam String schoolId) {
+        if (isBlank(schoolId)) return badRequest("schoolId query parameter is required.");
+        planEnforcementService.requireFeature(schoolId, PlanEnforcementService.FEATURE_STAFF);
+        Staff staff = staffRepository.findByStaffIdAndSchoolId(staffId, schoolId).orElse(null);
+        if (staff == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody("staff_not_found"));
+        }
+        staff.setPortalId(null);
+        staff.setPortalAccess(null);
+        staff.setPortalUsername(null);
+        staff.setPortalPasswordHash(null);
+        staffRepository.save(staff);
+        return ResponseEntity.ok(portalAccountView(staff));
+    }
+
+    private Map<String, Object> portalAccountView(Staff s) {
+        Map<String, Object> out = new HashMap<>();
+        out.put("staffId", s.getStaffId());
+        out.put("portalId", s.getPortalId());
+        out.put("portalAccess", s.getPortalAccess());
+        out.put("portalUsername", s.getPortalUsername());
+        out.put("portalHasPassword", s.isPortalHasPassword());
+        return out;
+    }
+
+    private static String str(Map<String, Object> body, String key) {
+        Object v = body == null ? null : body.get(key);
+        return v == null ? null : String.valueOf(v);
+    }
+
+    /** Is there a portal with this id in the school's Settings > Portals? */
+    private boolean schoolHasPortal(String schoolId, String portalId) {
+        String raw = schoolSettingsRepository.findBySchoolId(schoolId)
+                .map(SchoolSettings::getPortalConfig).orElse(null);
+        if (raw == null || raw.isBlank()) return false;
+        try {
+            for (JsonNode p : objectMapper.readTree(raw).path("portals")) {
+                if (portalId.equals(p.path("id").asText())) return true;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return false;
+    }
+
+    /** { "add": {page:[features]}, "remove": {page:[features]} } -> compact JSON, or throws. */
+    private String cleanPortalAccess(Object raw) {
+        if (raw == null) return "{\"add\":{},\"remove\":{}}";
+        JsonNode root;
+        try {
+            root = raw instanceof String ? objectMapper.readTree((String) raw) : objectMapper.valueToTree(raw);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("access json");
+        }
+        if (root == null || !root.isObject()) throw new IllegalArgumentException("access shape");
+        com.fasterxml.jackson.databind.node.ObjectNode out = objectMapper.createObjectNode();
+        for (String part : new String[] { "add", "remove" }) {
+            com.fasterxml.jackson.databind.node.ObjectNode outPart = out.putObject(part);
+            JsonNode pages = root.get(part);
+            if (pages == null || pages.isNull()) continue;
+            if (!pages.isObject() || pages.size() > 30) throw new IllegalArgumentException("access pages");
+            java.util.Iterator<Map.Entry<String, JsonNode>> it = pages.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                if (!PORTAL_KEY.matcher(e.getKey()).matches() || !e.getValue().isArray() || e.getValue().size() > 40) {
+                    throw new IllegalArgumentException("access page");
+                }
+                java.util.LinkedHashSet<String> features = new java.util.LinkedHashSet<>();
+                for (JsonNode f : e.getValue()) {
+                    if (!f.isTextual() || !PORTAL_KEY.matcher(f.asText()).matches()) throw new IllegalArgumentException("access feature");
+                    features.add(f.asText());
+                }
+                if (features.isEmpty()) continue;
+                com.fasterxml.jackson.databind.node.ArrayNode arr = outPart.putArray(e.getKey());
+                features.forEach(arr::add);
+            }
+        }
+        try {
+            return objectMapper.writeValueAsString(out);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("access write");
+        }
     }
 
     @GetMapping
