@@ -10,6 +10,7 @@ import com.softschool.backend.model.SchoolSettings;
 import com.softschool.backend.security.PasswordHashUtil;
 import com.softschool.backend.service.LoginAttemptService;
 import com.softschool.backend.service.PlanEnforcementService;
+import com.softschool.backend.service.PortalAccessService;
 import com.softschool.backend.security.SchoolSessionService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -65,6 +66,9 @@ public class SchoolAuthController {
 
     @Autowired
     private StaffRepository staffRepository;
+
+    @Autowired
+    private PortalAccessService portalAccessService;
 
     @Autowired
     private TeacherPasswordService teacherPasswordService;
@@ -305,6 +309,84 @@ public class SchoolAuthController {
             return ResponseEntity.ok(out);
         }
         return handleFailedLogin(lockKey);
+    }
+
+    /**
+     * STAFF PORTAL login (index.html > Portal tab).
+     * Body: { username, password } - the username and password the admin set in
+     * Staff Management > Portal Access. Returns the same school view as /login (so every
+     * admin page works unchanged) plus "portal": { staffId, staffName, roleName, access,
+     * whoHas, schoolName }. The session is limited by PortalAccessGuard.
+     * Unknown username and wrong password give the same 401, with the same 5-attempt lockout.
+     */
+    @PostMapping("/portal-login")
+    public ResponseEntity<?> portalLogin(@RequestBody Map<String, String> req) {
+        String username = trim(req == null ? null : req.get("username"));
+        String password = req == null ? null : req.get("password");
+        if (username == null || username.isEmpty() || password == null || password.isEmpty()) {
+            return badRequest("Please enter your username and password.");
+        }
+        String lockKey = "portal:" + username.toLowerCase();
+        LoginAttemptService.LockStatus lockStatus = loginAttemptService.checkLocked(lockKey);
+        if (lockStatus.locked) {
+            return tooManyAttempts(lockStatus.retryAfterSeconds);
+        }
+
+        Staff staff = staffRepository.findByPortalUsernameIgnoreCase(username).orElse(null);
+        if (staff == null || staff.getPortalPasswordHash() == null
+                || !PasswordHashUtil.verify(password, staff.getPortalPasswordHash())) {
+            return handleFailedLogin(lockKey);
+        }
+        School school = schoolRepository.findBySchoolId(staff.getSchoolId()).orElse(null);
+        if (school == null) {
+            return handleFailedLogin(lockKey);
+        }
+        if ("blocked".equalsIgnoreCase(school.getStatus())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(errorBody("blocked"));
+        }
+        if (school.getExpiryDate() != null && school.getExpiryDate().isBefore(LocalDate.now())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(errorBody("expired"));
+        }
+        PortalAccessService.PortalUser user = portalAccessService.resolve(staff);
+        if (user == null) {
+            // Correct password, but the account is archived or its portal was removed.
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(errorBody("portal_inactive"));
+        }
+        loginAttemptService.recordSuccess(lockKey);
+        if (PasswordHashUtil.needsRehash(staff.getPortalPasswordHash())) {
+            staff.setPortalPasswordHash(PasswordHashUtil.hash(password));
+            staffRepository.save(staff);
+        }
+
+        SchoolPublicView view = viewOf(school);
+        view.sessionToken = schoolSessionService.issueToken(school.getSchoolId(), PortalAccessService.sessionUsername(staff));
+        view.portal = user.toMap();
+        return ResponseEntity.ok(view);
+    }
+
+    /**
+     * GET /api/school/portal-me (Authorization: Bearer <portal session>) - the portal
+     * user's current role and access. Every admin page asks on load (portal-guard.js),
+     * so a change the admin makes applies on the next page the person opens.
+     * 401 = the session no longer counts (portal removed, archived, username or password changed).
+     */
+    @GetMapping("/portal-me")
+    public ResponseEntity<?> portalMe(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        String token = authorization != null && authorization.startsWith("Bearer ")
+                ? authorization.substring("Bearer ".length()).trim() : null;
+        SchoolSessionService.Principal p = schoolSessionService.verifyToken(token);
+        if (p == null || !PortalAccessService.isPortalUsername(p.getUsername())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(errorBody("not_a_portal_session"));
+        }
+        PortalAccessService.PortalUser user = portalAccessService.fromSession(p.getSchoolId(), p.getUsername());
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(errorBody("portal_session_ended"));
+        }
+        School school = schoolRepository.findBySchoolId(p.getSchoolId()).orElse(null);
+        if (school == null || "blocked".equalsIgnoreCase(school.getStatus())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(errorBody("portal_session_ended"));
+        }
+        return ResponseEntity.ok(user.toMap());
     }
 
     /**
@@ -569,6 +651,8 @@ public class SchoolAuthController {
          */
         public String rememberToken;
         public String sessionToken;
+        /** Staff portal sign-in only (/portal-login): who signed in, their role and access. null for the school admin. */
+        public Map<String, Object> portal;
 
         public SchoolPublicView(School s) {
             this.id = s.getId();
