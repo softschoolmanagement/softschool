@@ -133,4 +133,40 @@ public class Staff {
     @Lob
     @Column(columnDefinition = "LONGTEXT")
     private String agreementData;
+
+    // ── Portal account (Staff Management > Add / Edit > Portal Access) ──
+    // Which of the school's portals (Settings > Portals, SchoolSettings.portalConfig)
+    // this person signs in to, with their own username and password.
+    // Only written through StaffController's /{staffId}/portal-account routes:
+    // the normal staff save keeps whatever is stored here (see StaffController#save).
+
+    // Id of a portal in SchoolSettings.portalConfig, e.g. "prt_k3j9x2ab". null = no portal.
+    @Column(length = 64)
+    private String portalId;
+
+    // This person's own changes on top of the portal, as JSON text:
+    //   { "add":    { "<page>": ["<feature>", ...] },   features the portal does not have
+    //     "remove": { "<page>": ["<feature>", ...] } }  features of the portal taken away
+    // Stored as changes (not as a full copy) so a later edit to the portal still reaches
+    // this person, while their own extra / removed features stay as set.
+    @Column(columnDefinition = "TEXT")
+    private String portalAccess;
+
+    // Sign-in name. Unique across ALL schools (and never the same as a school's own
+    // login username) - checked in StaffController; the unique index is the backstop
+    // when two admins pick the same name at the same moment.
+    @Column(length = 40, unique = true)
+    private String portalUsername;
+
+    // Salted hash (PasswordHashUtil). The password itself is never stored or sent back.
+    @JsonIgnore
+    @Column(length = 255)
+    private String portalPasswordHash;
+
+    /** Sent to the admin page instead of the hash: whether a password has been set. */
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "portalHasPassword", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public boolean isPortalHasPassword() {
+        return portalPasswordHash != null && !portalPasswordHash.isEmpty();
+    }
 }
