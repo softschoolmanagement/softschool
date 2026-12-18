@@ -17,6 +17,10 @@ public interface StaffRepository extends JpaRepository<Staff, Long> {
     List<Staff> findByStaffIdIgnoreCase(String staffId);
     void deleteBySchoolId(String schoolId);
 
+    // Portal sign-in names are unique across every school (Staff Management > Portal Access).
+    boolean existsByPortalUsernameIgnoreCase(String portalUsername);
+    Optional<Staff> findByPortalUsernameIgnoreCase(String portalUsername);
+
     // Live staff count for a school, used by the super admin panel to show
     // "X / staffLimit" usage and trigger the near-limit alert.
     // Archived (deactivated) staff do NOT count toward the plan's staffLimit,
