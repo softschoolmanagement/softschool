@@ -118,6 +118,18 @@ public class SchoolSettings {
     @Column(columnDefinition = "TEXT")
     private String admissionFieldConfig;
 
+    // ── Portals (Settings > Portals) ─────────────
+    // Staff portals such as "Accountant", each with the admin pages it may open and the
+    // features it may use on each page:
+    //   { "version":1,
+    //     "portals": [ { "id":"prt_k3j9x2ab", "name":"Accountant",
+    //                    "pages": { "finance":["view","collectFees"], "students":["view"] },
+    //                    "createdAt":"...", "updatedAt":"..." } ] }
+    // Stored as plain text: SchoolSettingsController validates the shape and the frontend
+    // parses it. null = no portal has been made yet.
+    @Column(columnDefinition = "TEXT")
+    private String portalConfig;
+
     // ── Admin Portal Language ────────────────────
     // "en" (English, left-to-right) or "ur" (Urdu, right-to-left). One value per
     // school, so every admin of the school opens the portal in the same language
@@ -516,6 +528,14 @@ public class SchoolSettings {
 
     public void setAdmissionFieldConfig(String admissionFieldConfig) {
         this.admissionFieldConfig = admissionFieldConfig;
+    }
+
+    public String getPortalConfig() {
+        return portalConfig;
+    }
+
+    public void setPortalConfig(String portalConfig) {
+        this.portalConfig = portalConfig;
     }
 
     /** Never null: rows created before this column existed read as English. */
