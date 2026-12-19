@@ -24,6 +24,7 @@ import makeWASocket, {
   Browsers,
 } from '@whiskeysockets/baileys';
 import { SendGuard } from './safety.js';
+import { parseInviteCode, Recent, DailyCounter, Spacer } from './groups.js';
 
 const MIN = 60_000;
 const num = (v, d) => (v !== undefined && v !== '' && Number.isFinite(+v) ? +v : d);
@@ -41,6 +42,10 @@ const cfg = {
   rowGapMs: num(process.env.DIRECT_ROW_GAP_MS, 30_000), // a single message within this time of the previous send counts as "in a row" -> queued
   maxAgeMs: num(process.env.MAX_QUEUE_AGE_HOURS, 72) * 60 * MIN, // a message still waiting after this is dropped (too stale to be useful)
   maxPerRequest: num(process.env.MAX_PER_REQUEST, 500),
+  groupMaxText: num(process.env.GROUP_MAX_TEXT_LENGTH, 6000), // class diaries are longer than a parent message
+  groupDaily: num(process.env.GROUP_DAILY_MAX, 60),            // group posts per school per day (0 = no cap)
+  groupGapMs: num(process.env.GROUP_GAP_MS, 4000),             // minimum pause between two group posts of one school
+  groupDupMs: num(process.env.GROUP_DUP_MINUTES, 10) * MIN,    // same text to the same group inside this window = refused
   maxText: num(process.env.MAX_TEXT_LENGTH, 1500),   // very long messages look like spam
   apiPerMinute: num(process.env.API_RATE_PER_MIN, 1500), // generous: generating vouchers for a whole school makes one call per student
   guard: {
@@ -657,6 +662,70 @@ app.post('/sessions/:schoolId/send', async (req, res) => {
   }
   const { mode, results } = await s.submit(items, req.body?.country, bulk);
   res.json({ mode, via: s.isSecondary ? 2 : 1, results, queued: s.queue.length, etaMinutes: s.guard.etaMinutes(s.queue.length, cfg.minDelay, cfg.maxDelay) });
+});
+
+// ───────────────────── group posts (class diary -> class WhatsApp group) ─────────────────────
+// Separate from /send: that one is built around parent phone numbers (queue, 4 per parent per day).
+// A group post goes out right away (one at a time, a few seconds apart) with its own daily cap.
+const groupRecent = new Recent(cfg.groupDupMs);
+const groupDaily = new DailyCounter(cfg.groupDaily, cfg.guard.tz);
+const groupSpacer = new Spacer(cfg.groupGapMs);
+const groupCache = new Map();   // invite code -> { jid, name }
+
+app.post('/sessions/:schoolId/send-group', async (req, res) => {
+  const base = baseId(safeId(req.params.schoolId));
+  const s = pickFront(base);
+  if (!s || s.state !== 'connected' || !s.sock) return res.status(409).json({ ok: false, code: 'not_connected', error: 'whatsapp not connected' });
+
+  const code = parseInviteCode(req.body?.groupLink);
+  if (!code) return res.status(400).json({ ok: false, code: 'bad_link', error: 'not a WhatsApp group invite link' });
+  const text = String(req.body?.text ?? '').trim();
+  if (!text) return res.status(400).json({ ok: false, code: 'empty', error: 'text is empty' });
+  if (text.length > cfg.groupMaxText) return res.status(400).json({ ok: false, code: 'too_long', error: `message is too long (max ${cfg.groupMaxText} characters)` });
+  if (!groupDaily.canSend(base)) return res.status(429).json({ ok: false, code: 'daily_cap', error: `daily group-post limit reached (${cfg.groupDaily})` });
+
+  try {
+    const out = await groupSpacer.run(base, async () => {
+      // 1. invite link -> group id (cached; works without being a member)
+      let g = groupCache.get(code);
+      if (!g) {
+        const info = await s.sock.groupGetInviteInfo(code);
+        g = { jid: info.id, name: info.subject || '' };
+        groupCache.set(code, g);
+      }
+      // 2. same text to the same group a moment ago (double click, retry loop)
+      const dupKey = g.jid + '\n' + text;
+      if (groupRecent.has(dupKey)) return { status: 409, body: { ok: false, code: 'duplicate', error: 'this exact message was just sent to this group' } };
+
+      // 3. the linked number must already be in the group (joining is only done when the caller asks for it)
+      let member = true;
+      try { await s.sock.groupMetadata(g.jid); } catch { member = false; }
+      if (!member) {
+        if (req.body?.join !== true) {
+          return { status: 403, body: { ok: false, code: 'not_member', error: "the school's WhatsApp number is not in this group. Join the group from that phone, then try again", group: g.name } };
+        }
+        await s.sock.groupAcceptInvite(code);
+      }
+
+      // 4. send
+      await s.sock.sendPresenceUpdate('composing', g.jid);
+      await sleep(rand(1200, 2500));
+      await s.sock.sendMessage(g.jid, { text });
+      try { await s.sock.sendPresenceUpdate('paused', g.jid); } catch { /* noop */ }
+      groupRecent.add(dupKey); groupDaily.hit(base); s.lastSendAt = Date.now();
+      log.info({ school: base, group: g.name }, 'group post sent');
+      return { status: 200, body: { ok: true, group: g.name, usedToday: groupDaily.used(base), dailyMax: cfg.groupDaily } };
+    });
+    res.status(out.status).json(out.body);
+  } catch (e) {
+    const msg = String(e?.message || e);
+    log.warn({ school: base, e: msg }, 'group post failed');
+    if (/item-not-found|gone|not-authorized|forbidden|bad-request|invalid/i.test(msg)) {
+      groupCache.delete(code);
+      return res.status(404).json({ ok: false, code: 'bad_group', error: 'this group link is invalid, revoked or expired' });
+    }
+    res.status(502).json({ ok: false, code: 'send_failed', error: 'WhatsApp rejected the send, try again shortly' });
+  }
 });
 
 // A stray rejection inside Baileys must never kill the whole process: a crash drops EVERY school's
