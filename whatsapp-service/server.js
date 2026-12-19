@@ -24,7 +24,8 @@ import makeWASocket, {
   Browsers,
 } from '@whiskeysockets/baileys';
 import { SendGuard } from './safety.js';
-import { parseInviteCode, Recent, DailyCounter, Spacer } from './groups.js';
+import crypto from 'node:crypto';
+import { parseInviteCode, Recent, DailyCounter, Spacer, decodeImage } from './groups.js';
 
 const MIN = 60_000;
 const num = (v, d) => (v !== undefined && v !== '' && Number.isFinite(+v) ? +v : d);
@@ -43,6 +44,7 @@ const cfg = {
   maxAgeMs: num(process.env.MAX_QUEUE_AGE_HOURS, 72) * 60 * MIN, // a message still waiting after this is dropped (too stale to be useful)
   maxPerRequest: num(process.env.MAX_PER_REQUEST, 500),
   groupMaxText: num(process.env.GROUP_MAX_TEXT_LENGTH, 6000), // class diaries are longer than a parent message
+  groupMaxImage: num(process.env.GROUP_MAX_IMAGE_MB, 4) * 1024 * 1024, // the diary picture (JPEG/PNG)
   groupDaily: num(process.env.GROUP_DAILY_MAX, 60),            // group posts per school per day (0 = no cap)
   groupGapMs: num(process.env.GROUP_GAP_MS, 4000),             // minimum pause between two group posts of one school
   groupDupMs: num(process.env.GROUP_DUP_MINUTES, 10) * MIN,    // same text to the same group inside this window = refused
@@ -583,6 +585,11 @@ function pickFront(schoolId) {
 // ───────────────────────────── HTTP API ─────────────────────────────
 const app = express();
 app.disable('x-powered-by');
+// the group route carries a picture: allow a bigger body there only, and check the key BEFORE reading it
+app.use('/sessions/:schoolId/send-group', (req, res, next) => {
+  if (req.get('x-api-key') !== cfg.apiKey) return res.status(401).json({ error: 'unauthorized' });
+  next();
+}, express.json({ limit: '8mb' }));
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
   if (req.get('x-api-key') !== cfg.apiKey) return res.status(401).json({ error: 'unauthorized' });
@@ -680,8 +687,12 @@ app.post('/sessions/:schoolId/send-group', async (req, res) => {
   const code = parseInviteCode(req.body?.groupLink);
   if (!code) return res.status(400).json({ ok: false, code: 'bad_link', error: 'not a WhatsApp group invite link' });
   const text = String(req.body?.text ?? '').trim();
-  if (!text) return res.status(400).json({ ok: false, code: 'empty', error: 'text is empty' });
+  const hasImage = req.body?.image !== undefined && req.body?.image !== null && req.body?.image !== '';
+  const img = hasImage ? decodeImage(req.body.image, cfg.groupMaxImage) : null;
+  if (hasImage && !img) return res.status(400).json({ ok: false, code: 'bad_image', error: `the picture must be a JPEG or PNG of at most ${Math.round(cfg.groupMaxImage / 1048576)} MB` });
+  if (!img && !text) return res.status(400).json({ ok: false, code: 'empty', error: 'nothing to send' });
   if (text.length > cfg.groupMaxText) return res.status(400).json({ ok: false, code: 'too_long', error: `message is too long (max ${cfg.groupMaxText} characters)` });
+  const caption = String(req.body?.caption ?? '').trim().slice(0, 1000);
   if (!groupDaily.canSend(base)) return res.status(429).json({ ok: false, code: 'daily_cap', error: `daily group-post limit reached (${cfg.groupDaily})` });
 
   try {
@@ -694,7 +705,7 @@ app.post('/sessions/:schoolId/send-group', async (req, res) => {
         groupCache.set(code, g);
       }
       // 2. same text to the same group a moment ago (double click, retry loop)
-      const dupKey = g.jid + '\n' + text;
+      const dupKey = g.jid + '\n' + (img ? 'img:' + crypto.createHash('sha1').update(img.buf).digest('hex') : text);
       if (groupRecent.has(dupKey)) return { status: 409, body: { ok: false, code: 'duplicate', error: 'this exact message was just sent to this group' } };
 
       // 3. the linked number must already be in the group (joining is only done when the caller asks for it)
@@ -710,7 +721,7 @@ app.post('/sessions/:schoolId/send-group', async (req, res) => {
       // 4. send
       await s.sock.sendPresenceUpdate('composing', g.jid);
       await sleep(rand(1200, 2500));
-      await s.sock.sendMessage(g.jid, { text });
+      await s.sock.sendMessage(g.jid, img ? { image: img.buf, mimetype: img.mime, caption } : { text });
       try { await s.sock.sendPresenceUpdate('paused', g.jid); } catch { /* noop */ }
       groupRecent.add(dupKey); groupDaily.hit(base); s.lastSendAt = Date.now();
       log.info({ school: base, group: g.name }, 'group post sent');
