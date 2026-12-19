@@ -21,7 +21,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -105,7 +107,7 @@ public class WhatsAppService {
         if (client == null) {
             SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
             f.setConnectTimeout(3000);
-            f.setReadTimeout(20000);
+            f.setReadTimeout(30000);
             client = RestClient.builder().requestFactory(f).baseUrl(serviceUrl)
                     .defaultHeader("x-api-key", apiKey).build();
         }
@@ -286,6 +288,38 @@ public class WhatsAppService {
             log.warn("WhatsApp send skipped for {}: {}", schoolId, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Posts one message to a WhatsApp GROUP (class diary) through the school's linked number: the diary picture
+     * (base64 JPEG/PNG, with a short caption) or, when there is no picture, plain text.
+     * Returns {status, ok, ...gateway fields}. Never throws: an unreachable gateway comes back as status 502.
+     * The gateway answers 4xx for expected problems (not in the group, bad link, duplicate, daily cap),
+     * and its {code, error} is passed on unchanged so the Diary page can show it.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> sendToClassGroup(String schoolId, String groupLink, String text, String image, String caption, boolean join) {
+        Map<String, Object> out = new HashMap<>();
+        if (!isConfigured() || isBanned(schoolId)) {
+            out.put("status", 503); out.put("ok", false); out.put("error", "WhatsApp service is not available."); return out;
+        }
+        try {
+            Map<String, Object> body = new HashMap<>();
+            body.put("groupLink", groupLink); body.put("text", text == null ? "" : text); if (join) body.put("join", true);
+            if (image != null && !image.isBlank()) { body.put("image", image); body.put("caption", caption == null ? "" : caption); }
+            ResponseEntity<Map> res = http().post().uri("/sessions/{id}/send-group", schoolId)
+                    .contentType(MediaType.APPLICATION_JSON).body(body)
+                    .retrieve().onStatus(HttpStatusCode::isError, (rq, rs) -> { /* handled below */ })
+                    .toEntity(Map.class);
+            if (res.getBody() != null) out.putAll((Map<String, Object>) res.getBody());
+            out.put("status", res.getStatusCode().value());
+            out.putIfAbsent("ok", res.getStatusCode().is2xxSuccessful());
+        } catch (Exception e) {
+            log.warn("WhatsApp group send failed for {}: {}", schoolId, e.getMessage());
+            out.put("status", 502); out.put("ok", false); out.put("code", "unreachable");
+            out.put("error", "WhatsApp service is unreachable.");
+        }
+        return out;
     }
 
     private static boolean accepted(Map<String, Object> r) { return r != null && Boolean.TRUE.equals(r.get("accepted")); }
