@@ -1154,8 +1154,25 @@ public class FinanceController {
                 staffRepository.save(staff);
             }
 
-            // Total Due = Gross Salary (base + bonus) - Fine - security withheld.
-            double totalDue = Math.max(0.0, baseSalary + bonus - fine - securityDeducted);
+            // ARREARS: any earlier month that was only partly paid still has a
+            // pending balance. Roll it into THIS month's Total Due (once) and
+            // flag the old record so it is never carried a second time.
+            double arrears = 0.0;
+            for (Finance prev : financeRepository.findByRecordTypeAndSchoolIdOrderByCreatedAtAsc(
+                    Finance.TYPE_SALARY, schoolId)) {
+                if (!staffId.equals(prev.getStaffId())) continue;
+                if (prev.getMonthKey() == null || prev.getMonthKey().compareTo(monthKey) >= 0) continue;
+                if (Boolean.TRUE.equals(prev.getCarriedForward())) continue;
+                double pend = nz(prev.getPendingAmount());
+                if (pend > 0.01) {
+                    arrears += pend;
+                    prev.setCarriedForward(true);
+                    financeRepository.save(prev);
+                }
+            }
+
+            // Total Due = Gross Salary (base + bonus) - Fine - security withheld + carried-over arrears.
+            double totalDue = Math.max(0.0, baseSalary + bonus - fine - securityDeducted + arrears);
 
             // Current payment: cash disbursed in THIS transaction only —
             // the advance is NOT re-paid here, it's already in the staff
@@ -1167,6 +1184,14 @@ public class FinanceController {
                     ? amountPaidInput
                     : Math.max(0.0, totalDue - advanceDeducted);
 
+            if (amountPaidInput != null) {
+                if (amountPaidInput < 0) return badRequest("Amount to pay cannot be negative.");
+                double maxPayable = Math.max(0.0, totalDue - advanceDeducted);
+                if (amountPaidInput > maxPayable + 0.01) {
+                    return badRequest("Amount exceeds the payable balance (" + Math.round(maxPayable) + ").");
+                }
+            }
+
             Finance record = new Finance();
             record.setSchoolId(schoolId);
             record.setRecordType(Finance.TYPE_SALARY);
@@ -1177,6 +1202,7 @@ public class FinanceController {
             record.setFines(fine);
             record.setSecurityDeducted(securityDeducted);
             record.setAdvanceDeducted(advanceDeducted);
+            record.setArrears(arrears);
             record.setNetPaid(netPaid);
             record.setPaymentDate(LocalDateTime.now());
 
