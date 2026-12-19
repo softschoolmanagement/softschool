@@ -27,6 +27,8 @@ public class WhatsAppController {
     public static final int MAX_DAILY_LIMIT = 400;
     /** Longest class diary one group post may hold (the gateway enforces the same ceiling). */
     public static final int MAX_GROUP_TEXT = 6000;
+    /** Largest diary picture accepted, as base64 characters (about 4 MB of image). */
+    public static final int MAX_GROUP_IMAGE_B64 = 5_600_000;
 
     @Autowired private WhatsAppService wa;
     @Autowired private WhatsAppConfigRepository configRepo;
@@ -180,7 +182,10 @@ public class WhatsAppController {
 
     /**
      * Posts a class diary to that class's WhatsApp group.
-     * body: {text, groupLink?, className?}. When groupLink is missing the saved link of className is used.
+     * body: {image?, caption?, text?, groupLink?, className?}
+     *   image   = the diary picture, base64 (JPEG or PNG, data: URL allowed)   -> sent as a picture with `caption`
+     *   text    = plain text, used when there is no picture
+     * When groupLink is missing the saved link of className is used.
      * The school is always the one in the signed session, so a school can only post through its own number.
      * (A literal path: Spring picks it before /send/{kind}.)
      */
@@ -192,9 +197,14 @@ public class WhatsAppController {
         if (!wa.config(id).isOn()) return ResponseEntity.status(409).body(Map.of("error", "Turn WhatsApp automation on first.", "code", "automation_off"));
 
         String text = in.get("text") instanceof String t ? t.trim() : "";
-        if (text.isEmpty()) return ResponseEntity.badRequest().body(Map.of("error", "The diary is empty.", "code", "empty"));
+        String image = in.get("image") instanceof String i ? i.trim() : "";
+        String caption = in.get("caption") instanceof String c0 ? c0.trim() : "";
+        if (text.isEmpty() && image.isEmpty()) return ResponseEntity.badRequest().body(Map.of("error", "The diary is empty.", "code", "empty"));
         if (text.length() > MAX_GROUP_TEXT)
             return ResponseEntity.badRequest().body(Map.of("error", "The diary is too long (max " + MAX_GROUP_TEXT + " characters).", "code", "too_long"));
+        if (image.length() > MAX_GROUP_IMAGE_B64)
+            return ResponseEntity.badRequest().body(Map.of("error", "The diary picture is too big.", "code", "bad_image"));
+        if (caption.length() > 1000) caption = caption.substring(0, 1000);
 
         String link = in.get("groupLink") instanceof String l ? l.trim() : "";
         if (link.isEmpty() && in.get("className") instanceof String c) {
@@ -205,7 +215,7 @@ public class WhatsAppController {
         if (!DiaryGroupService.validLink(link))
             return ResponseEntity.badRequest().body(Map.of("error", "That is not a WhatsApp group invite link.", "code", "bad_link"));
 
-        Map<String, Object> res = wa.sendToClassGroup(id, link, text, Boolean.TRUE.equals(in.get("join")));
+        Map<String, Object> res = wa.sendToClassGroup(id, link, text, image, caption, Boolean.TRUE.equals(in.get("join")));
         int status = res.get("status") instanceof Number n ? n.intValue() : 502;
         res.remove("status");
         if (status >= 200 && status < 300) return ResponseEntity.ok(res);
