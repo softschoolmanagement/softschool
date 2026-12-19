@@ -4,6 +4,7 @@ import com.softschool.backend.exception.WhatsAppBannedException;
 import com.softschool.backend.model.WhatsAppConfig;
 import com.softschool.backend.repository.WhatsAppConfigRepository;
 import com.softschool.backend.security.SchoolSessionService;
+import com.softschool.backend.service.DiaryGroupService;
 import com.softschool.backend.service.WhatsAppService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,9 +25,12 @@ public class WhatsAppController {
 
     /** Highest daily limit a school can set, per WhatsApp number (the gateway enforces the same ceiling). */
     public static final int MAX_DAILY_LIMIT = 400;
+    /** Longest class diary one group post may hold (the gateway enforces the same ceiling). */
+    public static final int MAX_GROUP_TEXT = 6000;
 
     @Autowired private WhatsAppService wa;
     @Autowired private WhatsAppConfigRepository configRepo;
+    @Autowired private DiaryGroupService diaryGroups;
 
     private static String school(HttpServletRequest r) {
         return (String) r.getAttribute(SchoolSessionService.SCHOOL_ID_ATTRIBUTE);
@@ -152,6 +156,63 @@ public class WhatsAppController {
             return ResponseEntity.status(422).body(Map.of("error", "Not sent: " + friendly(String.valueOf(first.get("reason")))));
         }
         return ResponseEntity.ok(Map.of("ok", true, "sent", Boolean.TRUE.equals(first.get("sent"))));
+    }
+
+    // ───────────────────────── Diary page: class cards -> class WhatsApp groups ─────────────────────────
+
+    /** Saved subjects + group link of every class: [{className, groupLink, subjects:[..]}]. */
+    @GetMapping("/diary/classes")
+    public Map<String, Object> diaryClasses(HttpServletRequest r) {
+        return Map.of("classes", diaryGroups.load(school(r)));
+    }
+
+    /** body: {classes:[{className, groupLink, subjects:[..]}]} replaces the school's whole Diary setup. */
+    @PutMapping("/diary/classes")
+    public ResponseEntity<?> saveDiaryClasses(HttpServletRequest r, @RequestBody Map<String, Object> in) {
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> list = in.get("classes") instanceof List<?> l ? (List<Map<String, Object>>) l : null;
+        String err;
+        try { err = diaryGroups.replace(school(r), list); }
+        catch (ClassCastException e) { err = "classes must be a list of objects"; }
+        if (err != null) return ResponseEntity.badRequest().body(Map.of("error", err));
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    /**
+     * Posts a class diary to that class's WhatsApp group.
+     * body: {text, groupLink?, className?}. When groupLink is missing the saved link of className is used.
+     * The school is always the one in the signed session, so a school can only post through its own number.
+     * (A literal path: Spring picks it before /send/{kind}.)
+     */
+    @PostMapping("/send/group")
+    public ResponseEntity<?> sendToGroup(HttpServletRequest r, @RequestBody Map<String, Object> in) {
+        requireNotBanned(r);
+        if (!wa.isConfigured()) return ResponseEntity.status(503).body(Map.of("error", "WhatsApp service is not configured on the server."));
+        String id = school(r);
+        if (!wa.config(id).isOn()) return ResponseEntity.status(409).body(Map.of("error", "Turn WhatsApp automation on first.", "code", "automation_off"));
+
+        String text = in.get("text") instanceof String t ? t.trim() : "";
+        if (text.isEmpty()) return ResponseEntity.badRequest().body(Map.of("error", "The diary is empty.", "code", "empty"));
+        if (text.length() > MAX_GROUP_TEXT)
+            return ResponseEntity.badRequest().body(Map.of("error", "The diary is too long (max " + MAX_GROUP_TEXT + " characters).", "code", "too_long"));
+
+        String link = in.get("groupLink") instanceof String l ? l.trim() : "";
+        if (link.isEmpty() && in.get("className") instanceof String c) {
+            String saved = diaryGroups.linkOf(id, c.trim());
+            if (saved != null) link = saved;
+        }
+        if (link.isEmpty()) return ResponseEntity.badRequest().body(Map.of("error", "No WhatsApp group is linked to this class.", "code", "no_link"));
+        if (!DiaryGroupService.validLink(link))
+            return ResponseEntity.badRequest().body(Map.of("error", "That is not a WhatsApp group invite link.", "code", "bad_link"));
+
+        Map<String, Object> res = wa.sendToClassGroup(id, link, text, Boolean.TRUE.equals(in.get("join")));
+        int status = res.get("status") instanceof Number n ? n.intValue() : 502;
+        res.remove("status");
+        if (status >= 200 && status < 300) return ResponseEntity.ok(res);
+        // pass the gateway's own message through ("not in this group", "link revoked", "daily limit", ...)
+        Object msg = res.get("error");
+        res.put("error", msg instanceof String ? msg : "Could not send to the group.");
+        return ResponseEntity.status(status == 429 ? 429 : (status >= 400 && status < 500 ? status : 502)).body(res);
     }
 
     private static String friendly(String reason) {
