@@ -200,6 +200,13 @@ public class Finance {
     private Double securityDeducted;
     private Double advanceDeducted;   // advance(s) settled against this month's pay
 
+    // Unpaid balance carried in from earlier months' partial payments. It is
+    // ADDED to this month's Total Due so a short payment is never lost.
+    private Double arrears;
+    // true once this (partially paid) record's pendingAmount has been rolled
+    // into a later month's `arrears` — prevents it being carried twice.
+    private Boolean carriedForward;
+
     // netPaid = the NEW cash handed over in *this* transaction only. It does
     // NOT include the advance — the advance was already physically paid to
     // the staff member earlier in the month, so it must not be paid out
@@ -290,7 +297,7 @@ public class Finance {
 
         double fine = nz(this.fines);
         double security = nz(this.securityDeducted);
-        this.totalDue = Math.max(0.0, gross - fine - security);
+        this.totalDue = Math.max(0.0, gross - fine - security + nz(this.arrears));
 
         double advance = nz(this.advanceDeducted);
         double current = nz(this.netPaid);
