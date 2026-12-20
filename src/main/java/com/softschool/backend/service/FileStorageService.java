@@ -87,6 +87,45 @@ public class FileStorageService {
         return store(file, "diary", ALLOWED_IMAGE_EXT);
     }
 
+    // ── Website Management pictures (Settings > Website Management) ──
+    // Stored per school in uploads/website/{schoolId}/{uuid}.{ext}. The website
+    // content JSON keeps only the file name ("{uuid}.{ext}"), never a path.
+
+    private static final java.util.regex.Pattern WEBSITE_SCHOOL_ID =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+
+    /** File names this service generates for website pictures. */
+    public static final java.util.regex.Pattern WEBSITE_IMAGE_NAME = java.util.regex.Pattern.compile(
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.(jpg|png|gif|webp)$");
+
+    /** Folder of one school's website pictures (not created here). */
+    public Path websiteDir(String schoolId) {
+        if (schoolId == null || !WEBSITE_SCHOOL_ID.matcher(schoolId).matches()) {
+            throw new IllegalArgumentException("Invalid school.");
+        }
+        Path dir = root.resolve("website").resolve(schoolId).normalize();
+        if (!dir.startsWith(root)) throw new SecurityException("Invalid upload path.");
+        return dir;
+    }
+
+    /** Stores one website picture and returns its file name ("{uuid}.{ext}"). */
+    public String storeWebsiteImage(MultipartFile file, String schoolId) throws IOException {
+        Path dir = websiteDir(schoolId);
+        Files.createDirectories(dir);
+        String rel = store(file, root.relativize(dir).toString().replace('\\', '/'), ALLOWED_IMAGE_EXT);
+        return rel.substring(rel.lastIndexOf('/') + 1);
+    }
+
+    /** One website picture on disk, or null when the name is not one of ours or the file is gone. */
+    public Path websiteImage(String schoolId, String fileName) {
+        if (fileName == null || !WEBSITE_IMAGE_NAME.matcher(fileName).matches()) return null;
+        Path dir;
+        try { dir = websiteDir(schoolId); } catch (RuntimeException e) { return null; }
+        Path p = dir.resolve(fileName).normalize();
+        if (!p.startsWith(dir) || !Files.isRegularFile(p)) return null;
+        return p;
+    }
+
     /** Absolute upload root (used by the one-time migration for its log files). */
     public Path getRoot() {
         return root;
