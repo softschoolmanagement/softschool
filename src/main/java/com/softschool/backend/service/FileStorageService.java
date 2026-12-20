@@ -116,6 +116,30 @@ public class FileStorageService {
         return rel.substring(rel.lastIndexOf('/') + 1);
     }
 
+    /** Website PDFs (Settings > Website Management > Downloads) may be bigger than other uploads. */
+    public static final long WEBSITE_PDF_MAX_BYTES = 25L * 1024 * 1024;
+
+    public static final java.util.regex.Pattern WEBSITE_PDF_NAME = java.util.regex.Pattern.compile(
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.pdf$");
+
+    /** Stores one website PDF (checked by its own leading bytes) and returns its file name ("{uuid}.pdf"). */
+    public String storeWebsitePdf(MultipartFile file, String schoolId) throws IOException {
+        Path dir = websiteDir(schoolId);
+        Files.createDirectories(dir);
+        String rel = store(file, root.relativize(dir).toString().replace('\\', '/'), Set.of(".pdf"), WEBSITE_PDF_MAX_BYTES);
+        return rel.substring(rel.lastIndexOf('/') + 1);
+    }
+
+    /** One website PDF on disk, or null when the name is not one of ours or the file is gone. */
+    public Path websitePdf(String schoolId, String fileName) {
+        if (fileName == null || !WEBSITE_PDF_NAME.matcher(fileName).matches()) return null;
+        Path dir;
+        try { dir = websiteDir(schoolId); } catch (RuntimeException e) { return null; }
+        Path p = dir.resolve(fileName).normalize();
+        if (!p.startsWith(dir) || !Files.isRegularFile(p)) return null;
+        return p;
+    }
+
     /** One website picture on disk, or null when the name is not one of ours or the file is gone. */
     public Path websiteImage(String schoolId, String fileName) {
         if (fileName == null || !WEBSITE_IMAGE_NAME.matcher(fileName).matches()) return null;
@@ -169,11 +193,15 @@ public class FileStorageService {
                     + "\\.(jpg|png|gif|webp|pdf)$");
 
     private String store(MultipartFile file, String subfolder, Set<String> allowedExt) throws IOException {
+        return store(file, subfolder, allowedExt, MAX_FILE_BYTES);
+    }
+
+    private String store(MultipartFile file, String subfolder, Set<String> allowedExt, long maxBytes) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("File is empty.");
         }
-        if (file.getSize() > MAX_FILE_BYTES) {
-            throw new IllegalArgumentException("File is too large (max 10 MB).");
+        if (file.getSize() > maxBytes) {
+            throw new IllegalArgumentException("File is too large (max " + (maxBytes / (1024 * 1024)) + " MB).");
         }
 
         // The client-supplied filename and Content-Type are NOT trusted. The
