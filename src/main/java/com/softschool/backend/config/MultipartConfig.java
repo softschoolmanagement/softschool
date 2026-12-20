@@ -13,8 +13,8 @@ import jakarta.servlet.MultipartConfigElement;
  * application.properties. If you'd rather control this from
  * application.properties instead, you can delete this class and set:
  *
- *   spring.servlet.multipart.max-file-size=10MB
- *   spring.servlet.multipart.max-request-size=10MB
+ *   spring.servlet.multipart.max-file-size=26MB
+ *   spring.servlet.multipart.max-request-size=26MB
  *
  * (Spring Boot's own multipart auto-configuration backs off automatically
  * once a MultipartConfigElement bean like this one is present, so only one
@@ -26,8 +26,11 @@ public class MultipartConfig {
     @Bean
     public MultipartConfigElement multipartConfigElement() {
         MultipartConfigFactory factory = new MultipartConfigFactory();
-        factory.setMaxFileSize(DataSize.ofMegabytes(10));
-        factory.setMaxRequestSize(DataSize.ofMegabytes(10));
+        // 26 MB so a Website Management PDF (max 25 MB, see FileStorageService) fits.
+        // Every other upload keeps its own smaller per-file cap (photos/B-Forms/diary 10 MB,
+        // exam and parent pictures 3 MB), so raising this does not loosen them.
+        factory.setMaxFileSize(DataSize.ofMegabytes(26));
+        factory.setMaxRequestSize(DataSize.ofMegabytes(26));
         return factory.createMultipartConfig();
     }
 }
