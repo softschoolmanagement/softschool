@@ -13,11 +13,26 @@ import lombok.Data;
  *   {
  *     "version": 1,
  *     "details":    { "aboutUs", "whyUs", "history", "foundedYear", "address",
- *                     "phones": [ { "id": 1, "number" } ], "founders": [ { "name", "role", "photo" } ] },
+ *                     "phones": [ { "id": 1, "number" } ], "founders": [ { "name", "role", "photo" } ],
+ *                     "facilities": [ { "title", "image", "description" } ] },
+ *     "faculty":    { "management": [ { "name", "title", "description", "photo" } ],
+ *                     "teaching":   [ { "name", "title", "qualification", "description", "photo" } ] },
  *     "gallery":    [ { "type": "image", "image", "caption" } | { "type": "video", "video": link, "caption" } ],
  *     "news":       [ { "id", "title", "date", "body", "image" } ],
  *     "newsPopup":  { "enabled", "type": "text"|"image"|"video", "heading", "text", "image", "video": link },
- *     "components": { "hero": { "image", "headings": [ { "text", "level" } ], "paragraph" } }
+ *     "components": { "hero": { "image", "headings": [ { "text", "level" } ], "paragraph" },
+ *                     "slider": [ { "image" } ] }
+ *   details also has "vision", "mission" and "pictures": { "aboutUs": [..2], "whyUs", "history",
+ *   "vision", "mission" } — up to 2 picture file names per text section,
+ *   "leaders": [ { "name", "designation", "message", "photo" } ] and
+ *   "downloads": [ { "title", "description", "file": "{uuid}.pdf", "fileName", "size" } ].
+ *   components also has "faqs": [ { "question", "answer" } ] and "achievements":
+ *   [ { "title", "category", "year", "awardedBy", "recipient", "description", "image" } ] and
+ *   "events": [ { "title" (required), "category", "date": "YYYY-MM-DD", "time": "HH:MM",
+ *   "location", "description", "image", "status": "upcoming"|"completed", "keepUpcoming" } ].
+ *   Picture and PDF files live in the same per-school folder.
+ *   Every list item has "enabled" (false = hidden from the website, kept in Settings) and the
+ *   list order is the display order. "visibility": { sectionKey: true|false } hides whole sections.
  *   }
  *
  * Pictures are NOT inside this JSON: they are real files on disk
