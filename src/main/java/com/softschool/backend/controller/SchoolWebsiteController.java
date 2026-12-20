@@ -28,7 +28,8 @@ import java.util.regex.Pattern;
 
 /**
  * Settings > Website Management (settings.html / settings.js → "WEBSITE MANAGEMENT").
- * Content: details (with contact numbers that each have an ID), gallery (pictures and
+ * Content: details (with contact numbers that each have an ID, and facilities), faculty
+ * (management and teaching), gallery (pictures and
  * video links), news, the news popup, and the hero section.
  *
  * Admin routes — under /api/settings/** so SchoolAuthFilter already requires a
@@ -38,11 +39,14 @@ import java.util.regex.Pattern;
  *   GET  /api/settings/{schoolId}/website          -> { content, updatedAt }
  *   PUT  /api/settings/{schoolId}/website          -> body = the content object; saved after cleaning
  *   POST /api/settings/{schoolId}/website/images   -> multipart "file"; returns { file } (the stored name)
+ *   POST /api/settings/{schoolId}/website/files    -> multipart "file" (PDF, max 25 MB); returns { file, size }
  *
  * Public routes — for the school's own public website (no sign-in):
  *
- *   GET  /api/public/website/{schoolId}                  -> { content, updatedAt }
+ *   GET  /api/public/website/{schoolId}                  -> { content, updatedAt }, without switched-off
+ *                                                           items and hidden sections (see publicView)
  *   GET  /api/public/website/{schoolId}/images/{file}    -> the picture bytes
+ *   GET  /api/public/website/{schoolId}/files/{file}     -> a Downloads PDF (opens in the browser)
  *
  * Only text and picture file names are ever stored. Every field is length-limited,
  * HTML is never interpreted (the pages must render it as text), and a picture name
@@ -64,6 +68,21 @@ public class SchoolWebsiteController {
     static final int MAX_PHONES         = 5;
     static final int MAX_PHONE_LEN      = 30;
     static final int MAX_FOUNDERS       = 10;
+    static final int MAX_FACILITIES     = 30;
+    static final int MAX_MGMT_FACULTY   = 30;
+    static final int MAX_TEACH_FACULTY  = 200;
+    static final int MAX_SECTION_PICS   = 2;       // pictures per text section (about us, why us, ...)
+    static final int MAX_SLIDES         = 20;      // home page slider
+    static final int MAX_LEADERS        = 20;      // leadership messages
+    static final int MAX_DOWNLOADS      = 50;      // PDFs
+    static final int MAX_FAQS           = 100;
+    static final int MAX_ACHIEVEMENTS   = 200;
+    static final int MAX_EVENTS         = 200;
+    /** Event status changes by the date in Pakistan, like the rest of the app (WhatsAppService). */
+    static final java.time.ZoneId SCHOOL_ZONE = java.time.ZoneId.of("Asia/Karachi");
+    static final int MAX_MESSAGE        = 5_000;   // leadership message / FAQ answer
+    static final long MAX_DISK_BYTES    = 500L * 1024 * 1024;   // all website files of one school
+    static final int MAX_DESCRIPTION    = 2_000;   // facility / faculty description
     static final int MAX_GALLERY        = 200;     // pictures + videos together
     static final int MAX_VIDEO_URL      = 500;
     static final int MAX_PHONE_ID       = 99;
@@ -75,8 +94,15 @@ public class SchoolWebsiteController {
     private static final Pattern PHONE   = Pattern.compile("^[0-9+()\\-\\s]{1,30}$");
     private static final Pattern NEWS_ID = Pattern.compile("^n_[a-z0-9]{4,40}$");
     private static final Pattern DATE    = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+    private static final Pattern TIME    = Pattern.compile("^([01]\\d|2[0-3]):[0-5]\\d$");
+    private static final Set<String> EVENT_STATUS = Set.of("upcoming", "completed");
     private static final Set<String> HEADING_LEVELS = Set.of("h1", "h2", "h3", "h4", "h5", "h6");
     private static final Set<String> POPUP_TYPES = Set.of("text", "image", "video");
+    /** Text sections of Details that can each have up to 2 pictures: { key, label }. */
+    private static final String[][] SECTIONS = {
+        {"aboutUs", "About Us"}, {"whyUs", "Why Us"}, {"history", "School History"},
+        {"vision", "School Vision"}, {"mission", "School Mission"},
+    };
 
     private final SchoolWebsiteRepository repository;
     private final SchoolRepository schoolRepository;
@@ -152,13 +178,51 @@ public class SchoolWebsiteController {
         }
     }
 
+    /** Downloads: one PDF (max 25 MB). Returns { file, size }. */
+    @PostMapping(value = "/api/settings/{schoolId}/website/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public synchronized ResponseEntity<?> uploadPdf(@PathVariable String schoolId,
+                                                    @RequestParam("file") MultipartFile file) {
+        plans.requireFeature(schoolId, PlanEnforcementService.FEATURE_SETTINGS);
+        try {
+            if (countPictures(schoolId) >= MAX_FILES_ON_DISK) {
+                return bad("Too many website files. Remove some first.");
+            }
+            if (file != null && diskBytes(schoolId) + file.getSize() > MAX_DISK_BYTES) {
+                // Files picked but never saved: clear those older than an hour, then re-check.
+                Set<String> used = repository.findBySchoolId(schoolId)
+                        .map(r -> referencedPictures(parse(r.getContent()))).orElse(Collections.emptySet());
+                deleteUnusedPictures(schoolId, used, 60L * 60 * 1000);
+                if (diskBytes(schoolId) + file.getSize() > MAX_DISK_BYTES) {
+                    return bad("The website files have reached " + (MAX_DISK_BYTES / (1024 * 1024)) + " MB. Remove some downloads first.");
+                }
+            }
+            String name = files.storeWebsitePdf(file, schoolId);
+            long size = 0;
+            Path p = files.websitePdf(schoolId, name);
+            if (p != null) size = Files.size(p);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("file", name);
+            m.put("size", size);
+            return ResponseEntity.ok(m);
+        } catch (IllegalArgumentException e) {
+            return bad(e.getMessage().replace("Unsupported or invalid file type.", "Only PDF files can be uploaded here."));
+        } catch (IOException e) {
+            log.error("Website PDF upload failed for {}", schoolId, e);
+            return ResponseEntity.status(500).body(Collections.singletonMap("error", "Could not save the PDF on the server."));
+        }
+    }
+
     // ═════════════════════════ PUBLIC ═════════════════════════
 
     @GetMapping("/api/public/website/{schoolId}")
     public ResponseEntity<?> publicContent(@PathVariable String schoolId) {
         if (!schoolRepository.existsBySchoolId(schoolId)) return ResponseEntity.notFound().build();
         return repository.findBySchoolId(schoolId)
-                .<ResponseEntity<?>>map(r -> ResponseEntity.ok(view(r)))
+                .<ResponseEntity<?>>map(r -> {
+                    Map<String, Object> m = view(r);
+                    m.put("content", publicView((JsonNode) m.get("content")));
+                    return ResponseEntity.ok(m);
+                })
                 .orElse(ResponseEntity.notFound().build());
     }
 
@@ -180,6 +244,33 @@ public class SchoolWebsiteController {
         }
     }
 
+    /** A Downloads PDF, opened in the browser (inline) under its original name when known. */
+    @GetMapping("/api/public/website/{schoolId}/files/{file:.+}")
+    public ResponseEntity<byte[]> publicPdf(@PathVariable String schoolId, @PathVariable String file,
+                                            HttpServletResponse response) {
+        Path p = files.websitePdf(schoolId, file);
+        if (p == null) return ResponseEntity.notFound().build();
+        try {
+            byte[] bytes = Files.readAllBytes(p);
+            if (!"application/pdf".equals(FileStorageService.detectMediaType(bytes))) return ResponseEntity.notFound().build();
+            String name = repository.findBySchoolId(schoolId).map(r -> {
+                for (JsonNode dl : parse(r.getContent()).path("details").path("downloads")) {
+                    if (file.equals(dl.path("file").asText())) return dl.path("fileName").asText("");
+                }
+                return "";
+            }).orElse("");
+            if (name.isEmpty()) name = "download.pdf";
+            String ascii = name.replaceAll("[^A-Za-z0-9 ._()\\-]", "_");
+            String encoded = java.net.URLEncoder.encode(name, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+            response.setHeader("Content-Disposition", "inline; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded);
+            response.setHeader("Cache-Control", "public, max-age=2592000, immutable");
+            response.setHeader("X-Content-Type-Options", "nosniff");
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/pdf")).body(bytes);
+        } catch (IOException e) {
+            return ResponseEntity.notFound().build();
+        }
+    }
+
     // ═════════════════════════ CLEANING ═════════════════════════
 
     /** Builds a fresh content object holding only known fields, each checked and trimmed. */
@@ -193,6 +284,19 @@ public class SchoolWebsiteController {
         details.put("aboutUs", text(d.get("aboutUs"), MAX_LONG_TEXT, "About Us"));
         details.put("whyUs", text(d.get("whyUs"), MAX_LONG_TEXT, "Why Us"));
         details.put("history", text(d.get("history"), MAX_LONG_TEXT, "School History"));
+        details.put("vision", text(d.get("vision"), MAX_LONG_TEXT, "School Vision"));
+        details.put("mission", text(d.get("mission"), MAX_LONG_TEXT, "School Mission"));
+
+        // Up to 2 pictures for each text section. Missing / foreign files are dropped.
+        JsonNode dp = obj(d.get("pictures"));
+        ObjectNode pics = details.putObject("pictures");
+        for (String[] sec : SECTIONS) {
+            ArrayNode a = pics.putArray(sec[0]);
+            for (JsonNode n : list(dp.get(sec[0]), MAX_SECTION_PICS, sec[1] + " pictures")) {
+                String img = picture(schoolId, n);
+                if (!img.isEmpty()) a.add(img);
+            }
+        }
         details.put("address", text(d.get("address"), MAX_ADDRESS, "Address"));
         details.put("foundedYear", foundedYear(d.get("foundedYear")));
 
@@ -213,6 +317,7 @@ public class SchoolWebsiteController {
             int id = phoneId(po.get("id"));
             if (!phoneIds.add(id)) throw new IllegalArgumentException("Two contact numbers have the same ID (" + id + "). Each ID must be different.");
             ObjectNode o = phones.addObject();
+            o.put("enabled", enabled(po));
             o.put("id", id);
             o.put("number", v);
         }
@@ -221,6 +326,7 @@ public class SchoolWebsiteController {
             while (phoneIds.contains(id)) id++;
             phoneIds.add(id);
             ObjectNode o = phones.addObject();
+            o.put("enabled", true);
             o.put("id", id);
             o.put("number", v);
         }
@@ -229,10 +335,70 @@ public class SchoolWebsiteController {
         for (JsonNode f : list(d.get("founders"), MAX_FOUNDERS, "founders")) {
             JsonNode fo = obj(f);
             ObjectNode o = founders.addObject();
+            o.put("enabled", enabled(fo));
             o.put("name", text(fo.get("name"), MAX_NAME, "Founder name"));
             o.put("role", text(fo.get("role"), MAX_NAME, "Founder title"));
             o.put("photo", picture(schoolId, fo.get("photo")));
         }
+
+        // Facilities the school provides: title, optional picture, description.
+        ArrayNode facilities = details.putArray("facilities");
+        for (JsonNode f : list(d.get("facilities"), MAX_FACILITIES, "facilities")) {
+            JsonNode fo = obj(f);
+            String title = text(fo.get("title"), MAX_SHORT_TEXT, "Facility title");
+            String desc = text(fo.get("description"), MAX_DESCRIPTION, "Facility description");
+            String img = picture(schoolId, fo.get("image"));
+            if (title.isEmpty() && desc.isEmpty() && img.isEmpty()) continue;   // an untouched new card
+            ObjectNode o = facilities.addObject();
+            o.put("enabled", enabled(fo));
+            o.put("title", title);
+            o.put("image", img);
+            o.put("description", desc);
+        }
+
+        // Leadership messages: picture, name, designation, message (e.g. the Principal's message).
+        ArrayNode leaders = details.putArray("leaders");
+        for (JsonNode l : list(d.get("leaders"), MAX_LEADERS, "leadership messages")) {
+            JsonNode lo = obj(l);
+            String name = text(lo.get("name"), MAX_NAME, "Leader name");
+            String designation = text(lo.get("designation"), MAX_NAME, "Designation");
+            String message = text(lo.get("message"), MAX_MESSAGE, "Message");
+            String photo = picture(schoolId, lo.get("photo"));
+            if (name.isEmpty() && designation.isEmpty() && message.isEmpty() && photo.isEmpty()) continue;
+            ObjectNode o = leaders.addObject();
+            o.put("enabled", enabled(lo));
+            o.put("name", name);
+            o.put("designation", designation);
+            o.put("message", message);
+            o.put("photo", photo);
+        }
+
+        // Downloads: PDFs with a title and an optional description. A download is its file:
+        // without a stored PDF it is dropped. The size comes from the file on disk.
+        ArrayNode downloads = details.putArray("downloads");
+        Set<String> seenPdfs = new HashSet<>();
+        for (JsonNode dl : list(d.get("downloads"), MAX_DOWNLOADS, "downloads")) {
+            JsonNode dlo = obj(dl);
+            String file = dlo.path("file").asText("").trim();
+            Path pdf = files.websitePdf(schoolId, file);
+            if (pdf == null || !seenPdfs.add(file)) continue;
+            ObjectNode o = downloads.addObject();
+            o.put("enabled", enabled(dlo));
+            o.put("title", text(dlo.get("title"), MAX_SHORT_TEXT, "Download title"));
+            o.put("description", text(dlo.get("description"), MAX_DESCRIPTION, "Download description"));
+            o.put("file", file);
+            o.put("fileName", safeFileName(text(dlo.get("fileName"), MAX_SHORT_TEXT, "File name")));
+            long size = 0;
+            try { size = Files.size(pdf); } catch (IOException ignored) { /* shown as unknown */ }
+            o.put("size", size);
+        }
+
+        // Faculty: management (principal, directors, ...) and teaching staff.
+        // Picture optional for both; teaching staff also have a qualification.
+        JsonNode fac = obj(in.get("faculty"));
+        ObjectNode faculty = out.putObject("faculty");
+        faculty.set("management", people(schoolId, fac.get("management"), MAX_MGMT_FACULTY, "management faculty", false));
+        faculty.set("teaching", people(schoolId, fac.get("teaching"), MAX_TEACH_FACULTY, "teaching faculty", true));
 
         // Gallery: pictures ({type:"image", image}) and videos ({type:"video", video: link})
         ArrayNode gallery = out.putArray("gallery");
@@ -244,12 +410,14 @@ public class SchoolWebsiteController {
                 String link = videoLink(go.get("video"), "Gallery video link");
                 if (link.isEmpty()) continue;                 // a video item is its link
                 o = gallery.addObject();
+                o.put("enabled", enabled(go));
                 o.put("type", "video");
                 o.put("video", link);
             } else if ("image".equals(type)) {
                 String img = picture(schoolId, go.get("image"));
                 if (img.isEmpty()) continue;                  // a picture item is its picture
                 o = gallery.addObject();
+                o.put("enabled", enabled(go));
                 o.put("type", "image");
                 o.put("image", img);
             } else {
@@ -266,6 +434,7 @@ public class SchoolWebsiteController {
             String id = no.path("id").asText("");
             if (!NEWS_ID.matcher(id).matches() || !ids.add(id)) throw new IllegalArgumentException("Invalid news item.");
             ObjectNode o = news.addObject();
+            o.put("enabled", enabled(no));
             o.put("id", id);
             o.put("title", text(no.get("title"), MAX_SHORT_TEXT, "News title"));
             o.put("date", date(no.get("date")));
@@ -288,8 +457,10 @@ public class SchoolWebsiteController {
         popup.put("video", videoLink(pp.get("video"), "Popup video link"));
 
         // Components › Hero section
-        JsonNode h = obj(obj(in.get("components")).get("hero"));
-        ObjectNode hero = out.putObject("components").putObject("hero");
+        JsonNode comps = obj(in.get("components"));
+        ObjectNode compsOut = out.putObject("components");
+        JsonNode h = obj(comps.get("hero"));
+        ObjectNode hero = compsOut.putObject("hero");
         hero.put("image", picture(schoolId, h.get("image")));
         ArrayNode headings = hero.putArray("headings");
         for (JsonNode hd : list(h.get("headings"), MAX_HERO_HEADINGS, "hero headings")) {
@@ -297,10 +468,88 @@ public class SchoolWebsiteController {
             String level = ho.path("level").asText("h1").toLowerCase(Locale.ROOT);
             if (!HEADING_LEVELS.contains(level)) throw new IllegalArgumentException("Heading level must be H1 to H6.");
             ObjectNode o = headings.addObject();
+            o.put("enabled", enabled(ho));
             o.put("text", text(ho.get("text"), MAX_SHORT_TEXT, "Heading"));
             o.put("level", level);
         }
         hero.put("paragraph", text(h.get("paragraph"), MAX_PARAGRAPH, "Hero paragraph"));
+
+        // Components › Slider: pictures shown one after another on the home page.
+        // A slide may use a picture that is also in the gallery (same file); it stays on disk
+        // as long as either one still uses it.
+        ArrayNode slider = compsOut.putArray("slider");
+        Set<String> seenSlides = new HashSet<>();
+        for (JsonNode sl : list(comps.get("slider"), MAX_SLIDES, "slider pictures")) {
+            String img = picture(schoolId, obj(sl).get("image"));
+            if (img.isEmpty() || !seenSlides.add(img)) continue;
+            slider.addObject().put("image", img).put("enabled", enabled(obj(sl)));
+        }
+
+        // Components › FAQs: question + answer.
+        ArrayNode faqs = compsOut.putArray("faqs");
+        for (JsonNode f : list(comps.get("faqs"), MAX_FAQS, "FAQs")) {
+            JsonNode fo = obj(f);
+            String q = text(fo.get("question"), MAX_SHORT_TEXT * 2, "Question");
+            String a = text(fo.get("answer"), MAX_MESSAGE, "Answer");
+            if (q.isEmpty() && a.isEmpty()) continue;
+            ObjectNode o = faqs.addObject();
+            o.put("enabled", enabled(fo));
+            o.put("question", q);
+            o.put("answer", a);
+        }
+
+        // Components › Achievements: every field optional.
+        ArrayNode achievements = compsOut.putArray("achievements");
+        for (JsonNode ac : list(comps.get("achievements"), MAX_ACHIEVEMENTS, "achievements")) {
+            JsonNode ao = obj(ac);
+            String title = text(ao.get("title"), MAX_SHORT_TEXT, "Achievement title");
+            String category = text(ao.get("category"), MAX_NAME, "Category");
+            String year = achievementYear(ao.get("year"));
+            String awardedBy = text(ao.get("awardedBy"), MAX_SHORT_TEXT, "Awarded by");
+            String recipient = text(ao.get("recipient"), MAX_SHORT_TEXT, "Recipient");
+            String desc = text(ao.get("description"), MAX_DESCRIPTION, "Achievement description");
+            String img = picture(schoolId, ao.get("image"));
+            if (title.isEmpty() && category.isEmpty() && year.isEmpty() && awardedBy.isEmpty()
+                    && recipient.isEmpty() && desc.isEmpty() && img.isEmpty()) continue;
+            ObjectNode o = achievements.addObject();
+            o.put("enabled", enabled(ao));
+            o.put("title", title);
+            o.put("category", category);
+            o.put("year", year);
+            o.put("awardedBy", awardedBy);
+            o.put("recipient", recipient);
+            o.put("description", desc);
+            o.put("image", img);
+        }
+
+        // Components › Events: only the title is required; an event without a title is not stored
+        // (the page keeps it on screen with a hint). Status: upcoming / completed, see eventStatus().
+        ArrayNode events = compsOut.putArray("events");
+        for (JsonNode ev : list(comps.get("events"), MAX_EVENTS, "events")) {
+            JsonNode eo = obj(ev);
+            String title = text(eo.get("title"), MAX_SHORT_TEXT, "Event title");
+            if (title.isEmpty()) continue;
+            String status = eo.path("status").asText("upcoming");
+            if (!EVENT_STATUS.contains(status)) throw new IllegalArgumentException("Event status must be Upcoming or Completed.");
+            ObjectNode o = events.addObject();
+            o.put("enabled", enabled(eo));
+            o.put("title", title);
+            o.put("category", text(eo.get("category"), MAX_NAME, "Event category"));
+            o.put("date", date(eo.get("date")));
+            o.put("time", eventTime(eo.get("time")));
+            o.put("location", text(eo.get("location"), MAX_SHORT_TEXT, "Event location"));
+            o.put("description", text(eo.get("description"), MAX_DESCRIPTION, "Event description"));
+            o.put("image", picture(schoolId, eo.get("image")));
+            o.put("status", status);
+            // true only when the admin chose "Upcoming" for an event whose date has already passed
+            o.put("keepUpcoming", "upcoming".equals(status) && eo.path("keepUpcoming").asBoolean(false));
+        }
+        applyEventStatus(out);
+
+        // Whole sections can be hidden from the website (Settings shows a "Show on website" switch).
+        JsonNode vin = obj(in.get("visibility"));
+        ObjectNode vis = out.putObject("visibility");
+        for (String k : SECTION_KEYS) vis.put(k, vin.path(k).asBoolean(true));
 
         return out;
     }
@@ -345,6 +594,147 @@ public class SchoolWebsiteController {
         if (!DATE.matcher(s).matches()) throw new IllegalArgumentException("Invalid news date.");
         try { LocalDate.parse(s); } catch (Exception e) { throw new IllegalArgumentException("Invalid news date."); }
         return s;
+    }
+
+    /** One faculty list: name, title, (qualification), description, optional photo. */
+    private ArrayNode people(String schoolId, JsonNode arr, int max, String what, boolean withQualification) {
+        ArrayNode out = JSON.createArrayNode();
+        for (JsonNode p : list(arr, max, what)) {
+            JsonNode po = obj(p);
+            String name = text(po.get("name"), MAX_NAME, "Name");
+            String title = text(po.get("title"), MAX_NAME, "Title");
+            String qual = withQualification ? text(po.get("qualification"), MAX_SHORT_TEXT, "Qualification") : "";
+            String desc = text(po.get("description"), MAX_DESCRIPTION, "Description");
+            String photo = picture(schoolId, po.get("photo"));
+            if (name.isEmpty() && title.isEmpty() && qual.isEmpty() && desc.isEmpty() && photo.isEmpty()) continue;
+            ObjectNode o = out.addObject();
+            o.put("enabled", enabled(po));
+            o.put("name", name);
+            o.put("title", title);
+            if (withQualification) o.put("qualification", qual);
+            o.put("description", desc);
+            o.put("photo", photo);
+        }
+        return out;
+    }
+
+    /** An item is shown on the website unless it was switched off ("enabled": false). */
+    private static boolean enabled(JsonNode item) {
+        return item == null || !item.has("enabled") || item.path("enabled").asBoolean(true);
+    }
+
+    /** Sections that can be hidden as a whole; see publicView(). */
+    static final String[] SECTION_KEYS = {
+        "aboutUs", "whyUs", "history", "vision", "mission", "leaders", "founders", "facilities",
+        "downloads", "contact", "management", "teaching", "gallery", "news", "hero", "slider",
+        "faqs", "achievements", "events",
+    };
+
+    /**
+     * What the public website gets: the saved content without anything the admin switched off —
+     * items with "enabled": false are removed from every list, and hidden sections are emptied.
+     * Settings itself (GET /api/settings/...) always gets everything.
+     */
+    static JsonNode publicView(JsonNode content) {
+        JsonNode c = content.deepCopy();
+        dropDisabled(c);
+        JsonNode vis = c.path("visibility");
+        ObjectNode d = c.path("details") instanceof ObjectNode ? (ObjectNode) c.path("details") : null;
+        ObjectNode comps = c.path("components") instanceof ObjectNode ? (ObjectNode) c.path("components") : null;
+        ObjectNode fac = c.path("faculty") instanceof ObjectNode ? (ObjectNode) c.path("faculty") : null;
+        ObjectNode root = (ObjectNode) c;
+        for (String k : SECTION_KEYS) {
+            if (vis.path(k).asBoolean(true)) continue;
+            switch (k) {
+                case "aboutUs": case "whyUs": case "history": case "vision": case "mission":
+                    if (d != null) {
+                        d.put(k, "");
+                        if (d.path("pictures") instanceof ObjectNode) ((ObjectNode) d.path("pictures")).putArray(k);
+                    }
+                    break;
+                case "leaders": case "founders": case "facilities": case "downloads":
+                    if (d != null) d.putArray(k);
+                    break;
+                case "contact":
+                    if (d != null) { d.putArray("phones"); d.put("address", ""); }
+                    break;
+                case "management": case "teaching":
+                    if (fac != null) fac.putArray(k);
+                    break;
+                case "gallery": case "news":
+                    root.putArray(k);
+                    break;
+                case "hero":
+                    if (comps != null) {
+                        ObjectNode h = comps.putObject("hero");
+                        h.put("image", ""); h.putArray("headings"); h.put("paragraph", "");
+                    }
+                    break;
+                default:   // slider, faqs, achievements, events
+                    if (comps != null) comps.putArray(k);
+            }
+        }
+        return c;
+    }
+
+    /** Removes list items marked "enabled": false, at any depth. */
+    private static void dropDisabled(JsonNode n) {
+        if (n.isArray()) {
+            ArrayNode a = (ArrayNode) n;
+            for (int i = a.size() - 1; i >= 0; i--) {
+                JsonNode x = a.get(i);
+                if (x.isObject() && x.has("enabled") && !x.path("enabled").asBoolean(true)) a.remove(i);
+                else dropDisabled(x);
+            }
+        } else if (n.isObject()) {
+            n.forEach(SchoolWebsiteController::dropDisabled);
+        }
+    }
+
+    private static String eventTime(JsonNode n) {
+        String s = text(n, 5, "Event time");
+        if (s.isEmpty()) return "";
+        if (!TIME.matcher(s).matches()) throw new IllegalArgumentException("Event time must look like 09:30 or 14:00.");
+        return s;
+    }
+
+    /**
+     * Upcoming events whose date has passed become Completed: the day after the event, in
+     * Pakistan time. An event the admin deliberately set back to Upcoming after its date
+     * (keepUpcoming) is left alone. Runs on every save and every read, so the public website
+     * shows the right status even when nobody opens Settings.
+     */
+    static void applyEventStatus(JsonNode content) {
+        JsonNode events = content.path("components").path("events");
+        if (!events.isArray()) return;
+        String today = java.time.LocalDate.now(SCHOOL_ZONE).toString();
+        for (JsonNode ev : events) {
+            if (!(ev instanceof ObjectNode)) continue;
+            ObjectNode o = (ObjectNode) ev;
+            String d = o.path("date").asText("");
+            if ("upcoming".equals(o.path("status").asText()) && !d.isEmpty() && d.compareTo(today) < 0
+                    && !o.path("keepUpcoming").asBoolean(false)) {
+                o.put("status", "completed");
+            }
+        }
+    }
+
+    private static String achievementYear(JsonNode n) {
+        String s = text(n, 4, "Achievement year");
+        if (s.isEmpty()) return "";
+        int y;
+        try { y = Integer.parseInt(s); } catch (NumberFormatException e) { throw new IllegalArgumentException("Achievement year must be a year, e.g. 2024."); }
+        int max = Year.now().getValue() + 1;
+        if (y < 1800 || y > max) throw new IllegalArgumentException("Achievement year must be between 1800 and " + max + ".");
+        return String.valueOf(y);
+    }
+
+    /** The PDF's original name, kept only for showing / downloading: letters, digits, space, . _ - ( ). */
+    static String safeFileName(String s) {
+        String clean = s.replaceAll("[^\\p{L}\\p{N} ._()\\-]", "").trim();
+        if (clean.isEmpty()) return "";
+        if (!clean.toLowerCase(Locale.ROOT).endsWith(".pdf")) clean = clean + ".pdf";
+        return clean.length() > 120 ? clean.substring(0, 116) + ".pdf" : clean;
     }
 
     private static String phoneNumber(JsonNode n) {
@@ -395,7 +785,9 @@ public class SchoolWebsiteController {
 
     private Map<String, Object> view(SchoolWebsite row) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("content", row == null ? emptyContent() : parse(row.getContent()));
+        JsonNode content = row == null ? emptyContent() : parse(row.getContent());
+        applyEventStatus(content);
+        m.put("content", content);
         m.put("updatedAt", row == null ? null : row.getUpdatedAt());
         return m;
     }
@@ -415,15 +807,25 @@ public class SchoolWebsiteController {
         o.put("version", 1);
         ObjectNode d = o.putObject("details");
         d.put("aboutUs", ""); d.put("whyUs", ""); d.put("history", "");
+        d.put("vision", ""); d.put("mission", "");
+        ObjectNode pics = d.putObject("pictures");
+        for (String[] sec : SECTIONS) pics.putArray(sec[0]);
         d.put("address", ""); d.put("foundedYear", "");
-        d.putArray("phones"); d.putArray("founders");
+        d.putArray("phones"); d.putArray("founders"); d.putArray("facilities");
+        d.putArray("leaders"); d.putArray("downloads");
+        ObjectNode fac = o.putObject("faculty");
+        fac.putArray("management"); fac.putArray("teaching");
         o.putArray("gallery");
         o.putArray("news");
         ObjectNode popup = o.putObject("newsPopup");
         popup.put("enabled", false); popup.put("type", "text");
         popup.put("heading", ""); popup.put("text", ""); popup.put("image", ""); popup.put("video", "");
-        ObjectNode hero = o.putObject("components").putObject("hero");
+        ObjectNode comps = o.putObject("components");
+        ObjectNode hero = comps.putObject("hero");
         hero.put("image", ""); hero.putArray("headings"); hero.put("paragraph", "");
+        comps.putArray("slider"); comps.putArray("faqs"); comps.putArray("achievements"); comps.putArray("events");
+        ObjectNode vis = o.putObject("visibility");
+        for (String k : SECTION_KEYS) vis.put(k, true);
         return o;
     }
 
@@ -431,12 +833,33 @@ public class SchoolWebsiteController {
         Set<String> s = new HashSet<>();
         JsonNode d = c.path("details");
         d.path("founders").forEach(f -> s.add(f.path("photo").asText("")));
+        d.path("facilities").forEach(f -> s.add(f.path("image").asText("")));
+        c.path("faculty").path("management").forEach(f -> s.add(f.path("photo").asText("")));
+        c.path("faculty").path("teaching").forEach(f -> s.add(f.path("photo").asText("")));
         c.path("gallery").forEach(g -> s.add(g.path("image").asText("")));
         c.path("news").forEach(n -> s.add(n.path("image").asText("")));
         s.add(c.path("components").path("hero").path("image").asText(""));
+        c.path("components").path("slider").forEach(x -> s.add(x.path("image").asText("")));
+        c.path("components").path("achievements").forEach(x -> s.add(x.path("image").asText("")));
+        c.path("components").path("events").forEach(x -> s.add(x.path("image").asText("")));
+        d.path("leaders").forEach(x -> s.add(x.path("photo").asText("")));
+        d.path("downloads").forEach(x -> s.add(x.path("file").asText("")));
+        d.path("pictures").forEach(arr -> arr.forEach(x -> s.add(x.asText(""))));
         s.add(c.path("newsPopup").path("image").asText(""));
         s.remove("");
         return s;
+    }
+
+    private long diskBytes(String schoolId) throws IOException {
+        Path dir = files.websiteDir(schoolId);
+        if (!Files.isDirectory(dir)) return 0;
+        long total = 0;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            for (Path p : ds) {
+                try { total += Files.size(p); } catch (IOException ignored) { /* skip */ }
+            }
+        }
+        return total;
     }
 
     private int countPictures(String schoolId) throws IOException {
