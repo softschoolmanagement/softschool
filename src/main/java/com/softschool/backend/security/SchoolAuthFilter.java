@@ -37,7 +37,7 @@ public class SchoolAuthFilter extends OncePerRequestFilter {
     private static final Set<String> PROTECTED_PREFIXES = Set.of(
             "/api/students", "/api/staff", "/api/finance", "/api/attendance",
             "/api/biometric", "/api/settings", "/api/exams", "/api/whatsapp",
-            "/api/backup");
+            "/api/backup", "/api/timetable");
 
     @Autowired
     private SchoolSessionService sessionService;

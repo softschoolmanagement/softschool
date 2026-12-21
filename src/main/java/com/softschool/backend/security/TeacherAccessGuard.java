@@ -50,7 +50,8 @@ public class TeacherAccessGuard {
     public String violation(SchoolSessionService.Principal p, String method, String uri, String body) {
         boolean get = "GET".equalsIgnoreCase(method);
         boolean post = "POST".equalsIgnoreCase(method);
-        if (get && ("/api/students/summary".equals(uri) || "/api/attendance/students".equals(uri))) {
+        if (get && ("/api/students/summary".equals(uri) || "/api/attendance/students".equals(uri)
+                || "/api/timetable/mine".equals(uri))) {
             return null;
         }
         if (post && "/api/attendance/save".equals(uri)) {
