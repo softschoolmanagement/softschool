@@ -46,6 +46,7 @@ public class PortalAccessGuard {
         WRITERS.put("/api/timetable",  List.of("settings"));
         WRITERS.put("/api/exams",      List.of("examination"));
         WRITERS.put("/api/settings",   List.of("settings"));
+        WRITERS.put("/api/sessions",   List.of("settings"));
         WRITERS.put("/api/backup",     List.of("settings"));
         WRITERS.put("/api/whatsapp",   List.of("settings", "attendance", "announcements", "examination"));
     }
