@@ -47,6 +47,9 @@ public class PortalAccessService {
     @Autowired
     private SchoolSettingsRepository schoolSettingsRepository;
 
+    @Autowired
+    private PlanEnforcementService planEnforcementService;
+
     /** The signed-in portal user, as the pages and the request guard see them. */
     public static final class PortalUser {
         public String staffId;
@@ -135,6 +138,8 @@ public class PortalAccessService {
     public PortalUser resolve(Staff staff) {
         if (staff == null || staff.getPortalId() == null || Boolean.TRUE.equals(staff.getArchived())) return null;
         if (staff.getPortalPasswordHash() == null || staff.getPortalPasswordHash().isEmpty()) return null;
+        // Portals add-on switched off by the super admin: nobody can sign in, and open sessions end.
+        if (planEnforcementService.isLocked(staff.getSchoolId(), PlanEnforcementService.FEATURE_PORTALS)) return null;
         SchoolSettings settings = schoolSettingsRepository.findBySchoolId(staff.getSchoolId()).orElse(null);
         if (settings == null || settings.getPortalConfig() == null) return null;
 

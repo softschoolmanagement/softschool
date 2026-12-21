@@ -48,6 +48,18 @@ public class PlanEnforcementService {
     public static final String FEATURE_FINANCE = "finance";
     public static final String FEATURE_SETTINGS = "settings";
     public static final String FEATURE_WHATSAPP = "whatsapp";
+    public static final String FEATURE_DIARY = "diary";
+    public static final String FEATURE_TIMETABLE = "timetable";
+    /** Marking attendance by scanning ID cards. A page-only lock: a scan is saved like any other mark. */
+    public static final String FEATURE_DIGITAL_ATTENDANCE = "digital_attendance";
+    /** The daily auto-save times of the attendance page. */
+    public static final String FEATURE_AUTO_ATTENDANCE = "auto_attendance";
+    // Paid add-ons: decided by School.portalsEnabled / websiteEnabled / whatsappEnabled, not by the plan.
+    public static final String FEATURE_PORTALS = "portals";
+    public static final String FEATURE_WEBSITE = "website";
+
+    /** Stored in School.locks when the super admin opened every feature (an empty value means "use the plan's locks"). */
+    public static final String NO_LOCKS = "none";
 
     @Autowired private SchoolRepository schoolRepository;
     @Autowired private PlanRepository planRepository;
@@ -141,8 +153,29 @@ public class PlanEnforcementService {
      * A feature is locked if it's in the school's own `locks` override, OR
      * (when the school has no override of its own) in the plan's default
      * locks — matching PLANS[planId].defaultLocks in access-control.js.
+     * The paid add-ons (WhatsApp, Portals, Website) are then set from the school's own switches.
      */
     public Set<String> resolveLocks(School school) {
+        Set<String> locks = new HashSet<>(baseLocks(school));
+        locks.remove(NO_LOCKS);
+        applyAddon(locks, FEATURE_WHATSAPP, school.getWhatsappEnabled());
+        applyAddon(locks, FEATURE_PORTALS, school.getPortalsEnabled());
+        applyAddon(locks, FEATURE_WEBSITE, school.getWebsiteEnabled());
+        return locks;
+    }
+
+    private static void applyAddon(Set<String> locks, String key, Boolean enabled) {
+        if (enabled == null) return;      // never decided: keep what the older locks say
+        if (enabled) locks.remove(key); else locks.add(key);
+    }
+
+    /** True when the feature is locked for this school. An unknown school is not "locked" (other checks reject it). */
+    public boolean isLocked(String schoolId, String featureKey) {
+        if (schoolId == null || schoolId.isBlank()) return false;
+        return schoolRepository.findBySchoolId(schoolId).map(s -> resolveLocks(s).contains(featureKey)).orElse(false);
+    }
+
+    private Set<String> baseLocks(School school) {
         if (school.getLocks() != null && !school.getLocks().trim().isEmpty()) {
             return splitCsv(school.getLocks());
         }

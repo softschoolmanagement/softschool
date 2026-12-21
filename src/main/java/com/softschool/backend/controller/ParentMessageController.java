@@ -60,6 +60,8 @@ import java.util.*;
 @RequestMapping("/api/parent")
 public class ParentMessageController {
 
+    @Autowired private com.softschool.backend.service.PlanEnforcementService planEnforcementService;
+
     private static final int MAX_LIST = 500;
     private static final int PARENT_DAILY_LIMIT = 60;
     /** /pulse is polled every few seconds by every open portal, so it is answered from memory in between. */
@@ -171,6 +173,8 @@ public class ParentMessageController {
         Map<String, Long> resultsByChild = new LinkedHashMap<>();
         Map<String, String> attByChild = new LinkedHashMap<>();
         final java.time.LocalDate today = java.time.LocalDate.now();
+        final boolean diaryLocked = planEnforcementService.isLocked(ctx.schoolId,
+                com.softschool.backend.service.PlanEnforcementService.FEATURE_DIARY);
 
         // Class announcements are read ONCE for the whole parent (id + class only), then matched to each child.
         List<Object[]> announcements = announcementRepository.findIdAndClassBySchoolIdAndAudience(
@@ -200,8 +204,10 @@ public class ParentMessageController {
             }
             annByChild.put(child.getRegNo(), newestAnnouncement);
 
-            Long newestDiary = diaryRepository.findNewestPublishedId(ctx.schoolId, ParentUtil.classLabel(child));
-            diaryByChild.put(child.getRegNo(), newestDiary == null ? 0L : newestDiary);
+            if (!diaryLocked) {      // left out (not 0) so nothing looks "new" when the diary is opened again
+                Long newestDiary = diaryRepository.findNewestPublishedId(ctx.schoolId, ParentUtil.classLabel(child));
+                diaryByChild.put(child.getRegNo(), newestDiary == null ? 0L : newestDiary);
+            }
             resultsByChild.put(child.getRegNo(), resultRepository.countBySchoolIdAndRegNoAndVisibleTrue(ctx.schoolId, child.getRegNo()));
             String att = "";
             for (com.softschool.backend.dto.ParentAttendanceDTO a :

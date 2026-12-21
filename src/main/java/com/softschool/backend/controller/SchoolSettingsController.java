@@ -386,15 +386,18 @@ public class SchoolSettingsController {
         SchoolSettings settings = repository.findBySchoolId(schoolId).orElseGet(SchoolSettings::new);
         settings.setSchoolId(schoolId);
 
-        settings.setAutosave1Hour(incoming.getAutosave1Hour());
-        settings.setAutosave1Minute(incoming.getAutosave1Minute());
-        settings.setAutosave1Meridiem(incoming.getAutosave1Meridiem());
-        settings.setAutosave1Enabled(incoming.getAutosave1Enabled());
+        // Auto attendance locked by the super admin: the saved times are kept but cannot be changed.
+        if (!planEnforcementService.isLocked(schoolId, PlanEnforcementService.FEATURE_AUTO_ATTENDANCE)) {
+            settings.setAutosave1Hour(incoming.getAutosave1Hour());
+            settings.setAutosave1Minute(incoming.getAutosave1Minute());
+            settings.setAutosave1Meridiem(incoming.getAutosave1Meridiem());
+            settings.setAutosave1Enabled(incoming.getAutosave1Enabled());
 
-        settings.setAutosave2Hour(incoming.getAutosave2Hour());
-        settings.setAutosave2Minute(incoming.getAutosave2Minute());
-        settings.setAutosave2Meridiem(incoming.getAutosave2Meridiem());
-        settings.setAutosave2Enabled(incoming.getAutosave2Enabled());
+            settings.setAutosave2Hour(incoming.getAutosave2Hour());
+            settings.setAutosave2Minute(incoming.getAutosave2Minute());
+            settings.setAutosave2Meridiem(incoming.getAutosave2Meridiem());
+            settings.setAutosave2Enabled(incoming.getAutosave2Enabled());
+        }
 
         // "Attendance Setting" tab: daily absent notice to parents
         settings.setDailyAbsentNotify(incoming.getDailyAbsentNotify());
