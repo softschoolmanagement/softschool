@@ -1,4 +1,4 @@
-# Checks that the backend compiles and packages. It does not deploy anything.
+# Checks that the backend compiles, packages and starts with an empty test database. It does not deploy anything.
 name: Backend build
 on:
   push:
@@ -9,6 +9,20 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-only
+          MYSQL_DATABASE: softschool_ci
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci-only"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:   # throw-away test database, exists only while this check runs
+      DB_URL: jdbc:mysql://127.0.0.1:3306/softschool_ci?useSSL=false&allowPublicKeyRetrieval=true
+      DB_USERNAME: root
+      DB_PASSWORD: ci-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -16,3 +30,4 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: sh ./gradlew bootJar --no-daemon --console=plain
+      - run: sh ./gradlew test --tests '*BackendApplicationTests' --no-daemon --console=plain
