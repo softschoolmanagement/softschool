@@ -25,7 +25,9 @@ import java.util.stream.Collectors;
  * ── Policy ──────────────────────────────────────────────────────────────
  *  - Only origins listed in {@code app.allowed-origins} (env ALLOWED_ORIGINS,
  *    comma-separated, exact match incl. scheme + port) are ever echoed back.
- *  - There is NO wildcard. A literal "*" in the setting is ignored.
+ *  - There is NO wildcard in the setting (a literal "*" is ignored). The one exception is the
+ *    read-only, key-protected public website API under /api/public/website/**, which any
+ *    website may call (see below).
  *  - Requests with no Origin header (curl, the biometric sync agent, same-
  *    origin) are unaffected - CORS is a browser-only mechanism.
  *  - Preflight from a non-allowed origin gets 403 and no CORS headers.
@@ -69,6 +71,24 @@ public class CorsHeaderFilter extends OncePerRequestFilter {
                 && request.getHeader("Access-Control-Request-Method") != null;
 
         if (origin == null) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        // Public website API (Settings > Website Management > Get API): a school's own website on
+        // its own domain reads its content here. It is read-only, sends no cookies and is
+        // protected by the school's public key (X-Public-Key header), so any origin may call it.
+        // Everything else keeps the strict allow-list below.
+        String path = request.getRequestURI();
+        if (path != null && path.startsWith("/api/public/website/")) {
+            response.setHeader("Access-Control-Allow-Origin", "*");
+            if (preflight) {
+                response.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+                response.setHeader("Access-Control-Allow-Headers", "X-Public-Key, Content-Type");
+                response.setHeader("Access-Control-Max-Age", "3600");
+                response.setStatus(HttpServletResponse.SC_OK);
+                return;
+            }
             filterChain.doFilter(request, response);
             return;
         }
