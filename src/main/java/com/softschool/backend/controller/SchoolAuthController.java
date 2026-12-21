@@ -80,6 +80,8 @@ public class SchoolAuthController {
     private SchoolPublicView viewOf(School school) {
         SchoolPublicView v = new SchoolPublicView(school);
         v.whatsappBanned = planEnforcementService.isWhatsAppBanned(school);
+        // What is really locked: the school's own locks, else its plan's, plus the paid add-ons.
+        v.locks = String.join(",", new java.util.TreeSet<>(planEnforcementService.resolveLocks(school)));
         v.offlineApp = Boolean.TRUE.equals(school.getOfflineApp());
         v.databaseSupported = Boolean.TRUE.equals(school.getDatabaseSupported());
         return v;
@@ -305,6 +307,7 @@ public class SchoolAuthController {
             sc.put("phone", ss == null ? null : ss.getSchoolPhone());
             // hybrid school: the teacher portal keeps a copy on the phone and uploads later when the internet is back
             sc.put("hybrid", Boolean.TRUE.equals(school.getOfflineApp()) && Boolean.TRUE.equals(school.getDatabaseSupported()));
+            sc.put("locks", planEnforcementService.resolveLocks(school));   // e.g. the Diary tab is hidden when "diary" is locked
             out.put("school", sc);
             return ResponseEntity.ok(out);
         }

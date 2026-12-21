@@ -253,6 +253,24 @@ public class SuperAdminController {
         private Double planDiscountPct;
         private Long whatsappDualPrice;
 
+        // paid add-ons: the only switches for WhatsApp, Portals and Website Management
+        private Boolean whatsappEnabled;
+        private Boolean portalsEnabled;
+        private Boolean websiteEnabled;
+        private Long portalsPrice;
+        private Long websitePrice;
+
+        public Boolean getWhatsappEnabled() { return whatsappEnabled; }
+        public void setWhatsappEnabled(Boolean v) { this.whatsappEnabled = v; }
+        public Boolean getPortalsEnabled() { return portalsEnabled; }
+        public void setPortalsEnabled(Boolean v) { this.portalsEnabled = v; }
+        public Boolean getWebsiteEnabled() { return websiteEnabled; }
+        public void setWebsiteEnabled(Boolean v) { this.websiteEnabled = v; }
+        public Long getPortalsPrice() { return portalsPrice; }
+        public void setPortalsPrice(Long v) { this.portalsPrice = v; }
+        public Long getWebsitePrice() { return websitePrice; }
+        public void setWebsitePrice(Long v) { this.websitePrice = v; }
+
         public Double getPlanRate() { return planRate; }
         public void setPlanRate(Double v) { this.planRate = v; }
         public Double getPlanDiscountPct() { return planDiscountPct; }
@@ -385,6 +403,15 @@ public class SuperAdminController {
         // ── per-student plan price + flat Dual WhatsApp price ──
         if (req.getWhatsappDualPrice() != null) school.setWhatsappDualPrice(Math.max(0L, req.getWhatsappDualPrice()));
         if (!Boolean.TRUE.equals(school.getWhatsappDual())) school.setWhatsappDualPrice(0L);
+
+        // ── Portals + Website Management add-ons (flat yearly prices) and the WhatsApp switch ──
+        if (req.getWhatsappEnabled() != null) school.setWhatsappEnabled(req.getWhatsappEnabled());
+        if (req.getPortalsEnabled() != null) school.setPortalsEnabled(req.getPortalsEnabled());
+        if (req.getWebsiteEnabled() != null) school.setWebsiteEnabled(req.getWebsiteEnabled());
+        if (req.getPortalsPrice() != null) school.setPortalsPrice(Math.max(0L, req.getPortalsPrice()));
+        if (req.getWebsitePrice() != null) school.setWebsitePrice(Math.max(0L, req.getWebsitePrice()));
+        if (Boolean.FALSE.equals(school.getPortalsEnabled())) school.setPortalsPrice(0L);
+        if (Boolean.FALSE.equals(school.getWebsiteEnabled())) school.setWebsitePrice(0L);
         if (req.getPlanRate() != null) {
             double rate = clampMoney(req.getPlanRate());
             double disc = req.getPlanDiscountPct() == null ? 0 : Math.min(100, clampMoney(req.getPlanDiscountPct()));
@@ -525,6 +552,15 @@ public ResponseEntity<?> deletePlan(@PathVariable String id) {
 @PutMapping("/plans/{id}")
 public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan plan) {
     return planRepository.findById(id).map(existing -> {
+        // WhatsApp is not a plan feature any more. A school saved before its own switch existed keeps exactly
+        // the WhatsApp access it has now. Must run BEFORE the plan's old locks are overwritten below.
+        List<School> schoolsOnPlan = schoolRepository.findByPlanId(id);
+        for (School school : schoolsOnPlan) {
+            if (school.getWhatsappEnabled() == null) {
+                school.setWhatsappEnabled(!planEnforcementService.isWhatsAppBanned(school));
+            }
+        }
+
         existing.setLabel(plan.getLabel());
         // Plans have no fixed price any more (schools are priced per student). Only overwrite it when a
         // price is actually sent, so older schools that still rely on their plan's price keep it.
@@ -537,11 +573,6 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
         // Cascade: every school currently on this plan automatically picks up
         // the plan's new student limit, staff limit, and locked
         // features, overriding any per-school customization they had before.
-        List<School> schoolsOnPlan = schoolRepository.findByPlanId(id);
-        java.util.Set<String> hadWhatsApp = new java.util.HashSet<>();
-        for (School school : schoolsOnPlan) {
-            if (!planEnforcementService.isWhatsAppBanned(school)) hadWhatsApp.add(school.getSchoolId());
-        }
         for (School school : schoolsOnPlan) {
             school.setStudentLimit(saved.getStudentLimit());
             school.setStaffLimit(saved.getStaffLimit());
@@ -549,13 +580,6 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
             recalcPlanPrice(school);   // per-student price follows the new student limit
         }
         schoolRepository.saveAll(schoolsOnPlan);
-
-        // WhatsApp just became locked for these schools: unlink their numbers.
-        for (School school : schoolsOnPlan) {
-            if (hadWhatsApp.contains(school.getSchoolId()) && planEnforcementService.isWhatsAppBanned(school)) {
-                whatsAppService.disconnectQuietly(school.getSchoolId());
-            }
-        }
 
         return ResponseEntity.ok(saved);
     }).orElse(ResponseEntity.notFound().build());
@@ -611,7 +635,10 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
             }
 
             if (req.getLocks() != null) {
-                school.setLocks(String.join(",", req.getLocks()));
+                // An explicit "nothing locked" must not fall back to the plan's locks.
+                school.setLocks(req.getLocks().isEmpty()
+                        ? com.softschool.backend.service.PlanEnforcementService.NO_LOCKS
+                        : String.join(",", req.getLocks()));
             }
             
             schoolRepository.save(school);

@@ -79,6 +79,7 @@ public class ParentPortalController {
     @Autowired private FileStorageService fileStorageService;
     @Autowired private DataCacheService cache;
     @Autowired private StudentCacheService studentCache;
+    @Autowired private com.softschool.backend.service.PlanEnforcementService planEnforcementService;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -106,6 +107,7 @@ public class ParentPortalController {
         branding.put("schoolId", ctx.schoolId);
         branding.put("name", name);
         branding.put("logo", school.getLogo());
+        branding.put("locks", planEnforcementService.resolveLocks(school));   // hides the Diary / Timetable cards
         return ResponseEntity.ok(branding);
     }
 

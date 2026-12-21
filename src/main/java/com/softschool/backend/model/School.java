@@ -190,6 +190,23 @@ public class School {
     @Column(name = "whatsapp_dual_price")
     private Long whatsappDualPrice;
 
+    // ── PAID ADD-ONS (switched on / off only in the add-ons area of Add School and Manage School) ──
+    // These decide the "whatsapp" / "portals" / "website" locks (PlanEnforcementService#resolveLocks), so
+    // editing a plan never changes them. null = a school saved before these switches existed:
+    // WhatsApp follows its old "whatsapp" lock, Portals and Website Management stay open.
+    @Column(name = "whatsapp_enabled")
+    private Boolean whatsappEnabled;
+    @Column(name = "portals_enabled")
+    private Boolean portalsEnabled;      // Settings > Portals (Accountant, Receptionist ...)
+    @Column(name = "website_enabled")
+    private Boolean websiteEnabled;      // Settings > Website Management + the public website API
+
+    // Flat yearly prices (Rs) of the two add-ons. 0 while the add-on is off.
+    @Column(name = "portals_price")
+    private Long portalsPrice;
+    @Column(name = "website_price")
+    private Long websitePrice;
+
     // ── PAYMENT PROOF ──
     // "pending" until the super admin uploads a payment screenshot, then "paid".
     // The screenshot itself lives in school_payments (SchoolPayment) so the schools list stays small.
