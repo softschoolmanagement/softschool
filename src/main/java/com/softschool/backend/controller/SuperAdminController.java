@@ -786,6 +786,9 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
     @Autowired
     private SchoolWebsiteController schoolWebsiteController;
 
+    @Autowired
+    private com.softschool.backend.repository.WebsiteApiAccessRepository websiteApiAccessRepository;
+
     private static final int MAX_PAYMENT_IMAGE_CHARS = 4 * 1024 * 1024;   // ~3 MB image as base64
     private static final java.util.regex.Pattern PAYMENT_IMAGE =
             java.util.regex.Pattern.compile("^data:image/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$");
@@ -880,6 +883,7 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
             // Settings > Website Management: content row + its picture folder.
             schoolWebsiteRepository.deleteBySchoolId(school.getSchoolId());
             schoolWebsiteController.deleteAllPictures(school.getSchoolId());
+            websiteApiAccessRepository.deleteBySchoolId(school.getSchoolId());
             schoolRepository.delete(school);
             return ResponseEntity.noContent().build();
         }).orElse(ResponseEntity.notFound().build());

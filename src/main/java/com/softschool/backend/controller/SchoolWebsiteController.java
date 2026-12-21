@@ -9,6 +9,7 @@ import com.softschool.backend.repository.SchoolRepository;
 import com.softschool.backend.repository.SchoolWebsiteRepository;
 import com.softschool.backend.service.FileStorageService;
 import com.softschool.backend.service.PlanEnforcementService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +44,8 @@ import java.util.regex.Pattern;
  *
  * Public routes — for the school's own public website (no sign-in):
  *
- *   GET  /api/public/website/{schoolId}                  -> { content, updatedAt }, without switched-off
+ *   GET  /api/public/website/{schoolId}                  -> needs the school's public key and website URL (else 401 / 403):
+ *                                                           { content, updatedAt }, without switched-off
  *                                                           items and hidden sections (see publicView)
  *   GET  /api/public/website/{schoolId}/images/{file}    -> the picture bytes
  *   GET  /api/public/website/{schoolId}/files/{file}     -> a Downloads PDF (opens in the browser)
@@ -108,15 +110,18 @@ public class SchoolWebsiteController {
     private final SchoolRepository schoolRepository;
     private final FileStorageService files;
     private final PlanEnforcementService plans;
+    private final WebsiteApiController apiKeys;     // checks the public key on the public routes
 
     public SchoolWebsiteController(SchoolWebsiteRepository repository,
                                    SchoolRepository schoolRepository,
                                    FileStorageService files,
-                                   PlanEnforcementService plans) {
+                                   PlanEnforcementService plans,
+                                   WebsiteApiController apiKeys) {
         this.repository = repository;
         this.schoolRepository = schoolRepository;
         this.files = files;
         this.plans = plans;
+        this.apiKeys = apiKeys;
     }
 
     // ═════════════════════════ ADMIN ═════════════════════════
@@ -214,16 +219,137 @@ public class SchoolWebsiteController {
 
     // ═════════════════════════ PUBLIC ═════════════════════════
 
+    /** All Website Management content (needs the school's public key, see WebsiteApiController). */
     @GetMapping("/api/public/website/{schoolId}")
-    public ResponseEntity<?> publicContent(@PathVariable String schoolId) {
-        if (!schoolRepository.existsBySchoolId(schoolId)) return ResponseEntity.notFound().build();
-        return repository.findBySchoolId(schoolId)
-                .<ResponseEntity<?>>map(r -> {
-                    Map<String, Object> m = view(r);
-                    m.put("content", publicView((JsonNode) m.get("content")));
-                    return ResponseEntity.ok(m);
-                })
-                .orElse(ResponseEntity.notFound().build());
+    public ResponseEntity<?> publicContent(@PathVariable String schoolId, HttpServletRequest req) {
+        ResponseEntity<?> no = apiKeys.guard(schoolId, req);
+        if (no != null) return no;
+        SchoolWebsite row = repository.findBySchoolId(schoolId).orElse(null);
+        Map<String, Object> m = view(row);              // nothing saved yet: the empty structure
+        m.put("content", publicView((JsonNode) m.get("content")));
+        return ResponseEntity.ok(m);
+    }
+
+    /**
+     * One section or component (needs the public key). Hidden items / sections are already left out.
+     * Names: see PUBLIC_SECTIONS; an unknown name answers 404 with the list of names.
+     */
+    @GetMapping("/api/public/website/{schoolId}/sections/{section}")
+    public ResponseEntity<?> publicSection(@PathVariable String schoolId, @PathVariable String section, HttpServletRequest req) {
+        ResponseEntity<?> no = apiKeys.guard(schoolId, req);
+        if (no != null) return no;
+        if (!PUBLIC_SECTIONS.containsKey(section)) {
+            Map<String, Object> err = new LinkedHashMap<>();
+            err.put("error", "Unknown section: " + section);
+            err.put("sections", new ArrayList<>(PUBLIC_SECTIONS.keySet()));
+            return ResponseEntity.status(404).body(err);
+        }
+        JsonNode c = publicView((JsonNode) view(repository.findBySchoolId(schoolId).orElse(null)).get("content"));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("section", section);
+        if (section.equals("photos")) m.put("data", photos(schoolId, c));
+        else if (section.equals("videos")) m.put("data", videos(c));
+        else m.put("data", PUBLIC_SECTIONS.get(section).apply(c));
+        return ResponseEntity.ok(m);
+    }
+
+    /** Address of this server for full picture links, e.g. https://thesoftschool.com (app.public-base-url). */
+    @org.springframework.beans.factory.annotation.Value("${app.public-base-url:https://thesoftschool.com}")
+    String publicBaseUrl = "https://thesoftschool.com";
+
+    String pictureUrl(String schoolId, String file) {
+        String base = publicBaseUrl == null || publicBaseUrl.isBlank() ? "https://thesoftschool.com" : publicBaseUrl.replaceAll("/+$", "");
+        return base + "/api/public/website/" + java.net.URLEncoder.encode(schoolId, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20")
+                + "/images/" + java.net.URLEncoder.encode(file, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    /** Gallery pictures, in order, each with a ready-to-use full link. */
+    ArrayNode photos(String schoolId, JsonNode c) {
+        ArrayNode out = JSON.createArrayNode();
+        for (JsonNode g : c.path("gallery")) {
+            String img = g.path("image").asText("");
+            if ("video".equals(g.path("type").asText("")) || img.isEmpty()) continue;
+            ObjectNode o = out.addObject();
+            o.put("image", img);
+            o.put("url", pictureUrl(schoolId, img));
+            o.put("caption", g.path("caption").asText(""));
+        }
+        return out;
+    }
+
+    /** Gallery video links, in order, with an embed link (YouTube / Vimeo) and a YouTube thumbnail. */
+    static ArrayNode videos(JsonNode c) {
+        ArrayNode out = JSON.createArrayNode();
+        for (JsonNode g : c.path("gallery")) {
+            String link = g.path("video").asText("");
+            if (!"video".equals(g.path("type").asText("")) || link.isEmpty()) continue;
+            ObjectNode o = out.addObject();
+            o.put("video", link);
+            String yt = youtubeId(link), vm = vimeoId(link);
+            o.put("embedUrl", yt != null ? "https://www.youtube.com/embed/" + yt : vm != null ? "https://player.vimeo.com/video/" + vm : "");
+            o.put("thumbnail", yt != null ? "https://img.youtube.com/vi/" + yt + "/hqdefault.jpg" : "");
+            o.put("caption", g.path("caption").asText(""));
+        }
+        return out;
+    }
+
+    private static final Pattern YT = Pattern.compile(
+            "^https?://(?:www\\.|m\\.)?(?:youtube\\.com/(?:watch\\?(?:.*&)?v=|shorts/|embed/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})(?:[?&#/].*)?$");
+    private static final Pattern VIMEO = Pattern.compile("^https?://(?:www\\.|player\\.)?vimeo\\.com/(?:video/)?(\\d{4,12})(?:[?#/].*)?$");
+
+    static String youtubeId(String url) {
+        java.util.regex.Matcher m = YT.matcher(url.trim());
+        return m.matches() ? m.group(1) : null;
+    }
+
+    static String vimeoId(String url) {
+        java.util.regex.Matcher m = VIMEO.matcher(url.trim());
+        return m.matches() ? m.group(1) : null;
+    }
+
+    /** Section name in the API address -> what it returns (from the public content). */
+    static final Map<String, java.util.function.Function<JsonNode, JsonNode>> PUBLIC_SECTIONS = new LinkedHashMap<>();
+    static {
+        java.util.function.BiFunction<String, String, java.util.function.Function<JsonNode, JsonNode>> textWithPics =
+            (key, name) -> c -> {
+                ObjectNode o = JSON.createObjectNode();
+                o.put("title", name);
+                o.set("text", c.path("details").path(key));
+                o.set("pictures", c.path("details").path("pictures").path(key));
+                return o;
+            };
+        PUBLIC_SECTIONS.put("about-us", textWithPics.apply("aboutUs", "About Us"));
+        PUBLIC_SECTIONS.put("why-us", textWithPics.apply("whyUs", "Why Us"));
+        PUBLIC_SECTIONS.put("history", textWithPics.apply("history", "School History"));
+        PUBLIC_SECTIONS.put("vision", textWithPics.apply("vision", "School Vision"));
+        PUBLIC_SECTIONS.put("mission", textWithPics.apply("mission", "School Mission"));
+        PUBLIC_SECTIONS.put("leadership-messages", c -> c.path("details").path("leaders"));
+        PUBLIC_SECTIONS.put("founders", c -> {
+            ObjectNode o = JSON.createObjectNode();
+            o.set("foundedYear", c.path("details").path("foundedYear"));
+            o.set("founders", c.path("details").path("founders"));
+            return o;
+        });
+        PUBLIC_SECTIONS.put("facilities", c -> c.path("details").path("facilities"));
+        PUBLIC_SECTIONS.put("downloads", c -> c.path("details").path("downloads"));
+        PUBLIC_SECTIONS.put("contact", c -> {
+            ObjectNode o = JSON.createObjectNode();
+            o.set("phones", c.path("details").path("phones"));
+            o.set("address", c.path("details").path("address"));
+            return o;
+        });
+        PUBLIC_SECTIONS.put("management-faculty", c -> c.path("faculty").path("management"));
+        PUBLIC_SECTIONS.put("teaching-faculty", c -> c.path("faculty").path("teaching"));
+        PUBLIC_SECTIONS.put("gallery", c -> c.path("gallery"));
+        PUBLIC_SECTIONS.put("photos", c -> c.path("gallery"));   // built in publicSection(): pictures with full links
+        PUBLIC_SECTIONS.put("videos", c -> c.path("gallery"));   // built in publicSection(): videos with embed links
+        PUBLIC_SECTIONS.put("news", c -> c.path("news"));
+        PUBLIC_SECTIONS.put("news-popup", c -> c.path("newsPopup"));
+        PUBLIC_SECTIONS.put("hero", c -> c.path("components").path("hero"));
+        PUBLIC_SECTIONS.put("slider", c -> c.path("components").path("slider"));
+        PUBLIC_SECTIONS.put("faqs", c -> c.path("components").path("faqs"));
+        PUBLIC_SECTIONS.put("achievements", c -> c.path("components").path("achievements"));
+        PUBLIC_SECTIONS.put("events", c -> c.path("components").path("events"));
     }
 
     @GetMapping("/api/public/website/{schoolId}/images/{file:.+}")
