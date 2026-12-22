@@ -1,20 +1,17 @@
 package com.softschool.backend.controller;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.softschool.backend.model.EventImage;
+import com.softschool.backend.repository.EventImageRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -25,34 +22,27 @@ import java.util.concurrent.TimeUnit;
  *   GET    /api/admin/app-event   super admin - same as the public status
  *   PUT    /api/admin/app-event   super admin - { image: "data:image/...;base64,..." }
  *   DELETE /api/admin/app-event   super admin - removes it; nobody sees it afterwards
- * Stored as plain files - no database change. Folder: app.event-dir, default "event-image" inside the normal
- * upload folder (app.upload.dir / UPLOAD_DIR), so it is writable and survives a redeploy like the other uploads.
+ * Stored in the database (table event_image), like the payment screenshots: nothing depends on folder
+ * permissions, and a redeploy cannot lose the picture. The current picture is also kept in memory,
+ * because every visitor asks for it.
  */
 @RestController
 public class EventImageController {
 
     private static final Logger log = LoggerFactory.getLogger(EventImageController.class);
     private static final int MAX_BYTES = 6 * 1024 * 1024;
-    private final ObjectMapper mapper = new ObjectMapper();
-    private final Path dir;
+    private final EventImageRepository repository;
+    private volatile EventImage cached;     // only used while its version is still the one in the database
 
-    public EventImageController(@Value("${app.event-dir:${app.upload.dir:uploads}/event-image}") String path) {
-        this.dir = Paths.get(path).toAbsolutePath().normalize();
+    public EventImageController(EventImageRepository repository) {
+        this.repository = repository;
     }
 
-    private Path imgFile() { return dir.resolve("image.bin"); }
-    private Path metaFile() { return dir.resolve("meta.json"); }
-
-    private synchronized Map<String, Object> meta() {
+    private Map<String, Object> meta() {
+        List<String> versions = repository.findVersions();
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("active", false);
-        try {
-            if (Files.exists(imgFile()) && Files.exists(metaFile())) {
-                Map<?, ?> s = mapper.readValue(Files.readAllBytes(metaFile()), Map.class);
-                m.put("active", true);
-                m.put("id", String.valueOf(s.get("id")));
-            }
-        } catch (Exception ignore) { m.put("active", false); }
+        m.put("active", !versions.isEmpty());
+        if (!versions.isEmpty()) m.put("id", versions.get(0));
         return m;
     }
 
@@ -63,18 +53,19 @@ public class EventImageController {
     public Map<String, Object> adminStatus() { return meta(); }
 
     @GetMapping("/api/app/event/image")
-    public synchronized ResponseEntity<byte[]> image() {
-        try {
-            if (!Files.exists(imgFile()) || !Files.exists(metaFile())) return ResponseEntity.notFound().build();
-            Map<?, ?> s = mapper.readValue(Files.readAllBytes(metaFile()), Map.class);
-            String mime = String.valueOf(s.get("mime"));
-            return ResponseEntity.ok()
-                    .contentType(MediaType.parseMediaType(mime))
-                    .cacheControl(CacheControl.maxAge(1, TimeUnit.HOURS).cachePublic())
-                    .body(Files.readAllBytes(imgFile()));
-        } catch (Exception e) {
-            return ResponseEntity.notFound().build();
+    public ResponseEntity<byte[]> image() {
+        List<String> versions = repository.findVersions();
+        if (versions.isEmpty()) return ResponseEntity.notFound().build();
+        EventImage img = cached;
+        if (img == null || !versions.get(0).equals(img.getImageVersion())) {
+            img = repository.findById(EventImage.ONLY_ID).orElse(null);
+            if (img == null) return ResponseEntity.notFound().build();
+            cached = img;
         }
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(img.getMimeType()))
+                .cacheControl(CacheControl.maxAge(1, TimeUnit.HOURS).cachePublic())
+                .body(img.getImageData());
     }
 
     @PutMapping("/api/admin/app-event")
@@ -88,15 +79,14 @@ public class EventImageController {
         try { bytes = Base64.getDecoder().decode(data.substring(comma + 1)); } catch (Exception e) { return bad("The image could not be read."); }
         if (bytes.length == 0 || bytes.length > MAX_BYTES) return bad("The image must be smaller than 6 MB.");
         try {
-            Files.createDirectories(dir);
-            Files.write(imgFile(), bytes);
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", String.valueOf(System.currentTimeMillis()));
-            m.put("mime", mime);
-            Files.write(metaFile(), mapper.writeValueAsString(m).getBytes(StandardCharsets.UTF_8));
+            EventImage row = new EventImage();
+            row.setImageVersion(String.valueOf(System.currentTimeMillis()));
+            row.setMimeType(mime);
+            row.setImageData(bytes);
+            repository.save(row);
             return ResponseEntity.ok(meta());
         } catch (Exception e) {
-            log.error("Could not save the event image in {}", dir, e);
+            log.error("Could not save the event image", e);
             return ResponseEntity.status(500).body(java.util.Collections.singletonMap("error", "Could not save the image on the server."));
         }
     }
@@ -104,11 +94,11 @@ public class EventImageController {
     @DeleteMapping("/api/admin/app-event")
     public synchronized ResponseEntity<?> remove() {
         try {
-            Files.deleteIfExists(metaFile());
-            Files.deleteIfExists(imgFile());
+            repository.deleteAll();
+            cached = null;
             return ResponseEntity.ok(meta());
         } catch (Exception e) {
-            log.error("Could not remove the event image in {}", dir, e);
+            log.error("Could not remove the event image", e);
             return ResponseEntity.status(500).body(java.util.Collections.singletonMap("error", "Could not remove the image."));
         }
     }
