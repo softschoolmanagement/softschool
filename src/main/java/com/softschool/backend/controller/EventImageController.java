@@ -1,6 +1,8 @@
 package com.softschool.backend.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
@@ -23,17 +25,19 @@ import java.util.concurrent.TimeUnit;
  *   GET    /api/admin/app-event   super admin - same as the public status
  *   PUT    /api/admin/app-event   super admin - { image: "data:image/...;base64,..." }
  *   DELETE /api/admin/app-event   super admin - removes it; nobody sees it afterwards
- * Stored as plain files (folder app.event-dir, default ./event-image) - no database change.
+ * Stored as plain files - no database change. Folder: app.event-dir, default "event-image" inside the normal
+ * upload folder (app.upload.dir / UPLOAD_DIR), so it is writable and survives a redeploy like the other uploads.
  */
 @RestController
 public class EventImageController {
 
+    private static final Logger log = LoggerFactory.getLogger(EventImageController.class);
     private static final int MAX_BYTES = 6 * 1024 * 1024;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Path dir;
 
-    public EventImageController(@Value("${app.event-dir:./event-image}") String path) {
-        this.dir = Paths.get(path);
+    public EventImageController(@Value("${app.event-dir:${app.upload.dir:uploads}/event-image}") String path) {
+        this.dir = Paths.get(path).toAbsolutePath().normalize();
     }
 
     private Path imgFile() { return dir.resolve("image.bin"); }
@@ -92,6 +96,7 @@ public class EventImageController {
             Files.write(metaFile(), mapper.writeValueAsString(m).getBytes(StandardCharsets.UTF_8));
             return ResponseEntity.ok(meta());
         } catch (Exception e) {
+            log.error("Could not save the event image in {}", dir, e);
             return ResponseEntity.status(500).body(java.util.Collections.singletonMap("error", "Could not save the image on the server."));
         }
     }
@@ -103,6 +108,7 @@ public class EventImageController {
             Files.deleteIfExists(imgFile());
             return ResponseEntity.ok(meta());
         } catch (Exception e) {
+            log.error("Could not remove the event image in {}", dir, e);
             return ResponseEntity.status(500).body(java.util.Collections.singletonMap("error", "Could not remove the image."));
         }
     }
