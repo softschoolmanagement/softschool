@@ -1,6 +1,7 @@
 package com.softschool.backend.controller;
 
 import com.softschool.backend.model.School;
+import jakarta.servlet.http.HttpServletRequest;
 import com.softschool.backend.model.Staff;
 import com.softschool.backend.repository.StaffRepository;
 import com.softschool.backend.service.TeacherPasswordService;
@@ -80,8 +81,6 @@ public class SchoolAuthController {
     private SchoolPublicView viewOf(School school) {
         SchoolPublicView v = new SchoolPublicView(school);
         v.whatsappBanned = planEnforcementService.isWhatsAppBanned(school);
-        // What is really locked: the school's own locks, else its plan's, plus the paid add-ons.
-        v.locks = String.join(",", new java.util.TreeSet<>(planEnforcementService.resolveLocks(school)));
         v.offlineApp = Boolean.TRUE.equals(school.getOfflineApp());
         v.databaseSupported = Boolean.TRUE.equals(school.getDatabaseSupported());
         return v;
@@ -307,7 +306,6 @@ public class SchoolAuthController {
             sc.put("phone", ss == null ? null : ss.getSchoolPhone());
             // hybrid school: the teacher portal keeps a copy on the phone and uploads later when the internet is back
             sc.put("hybrid", Boolean.TRUE.equals(school.getOfflineApp()) && Boolean.TRUE.equals(school.getDatabaseSupported()));
-            sc.put("locks", planEnforcementService.resolveLocks(school));   // e.g. the Diary tab is hidden when "diary" is locked
             out.put("school", sc);
             return ResponseEntity.ok(out);
         }
@@ -496,13 +494,22 @@ public class SchoolAuthController {
     }
 
     @GetMapping("/status")
-    public ResponseEntity<?> status(@RequestParam String username) {
+    public ResponseEntity<?> status(@RequestParam String username, HttpServletRequest request) {
+        // Needs a valid login and only ever answers about the caller's OWN school.
+        // It used to be public, which let anyone look up any school's internal schoolId.
+        String authorization = request.getHeader("Authorization");
+        String token = authorization != null && authorization.startsWith("Bearer ")
+                ? authorization.substring("Bearer ".length()).trim() : null;
+        SchoolSessionService.Principal principal = schoolSessionService.verifyToken(token);
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(errorBody("Missing or expired school session. Please log in again."));
+        }
         String uname = trim(username);
         if (uname == null || uname.isEmpty()) {
             return badRequest("Username is required.");
         }
-        Optional<School> found = schoolRepository.findByUsernameIgnoreCase(uname);
-        if (!found.isPresent()) {
+        Optional<School> found = schoolRepository.findBySchoolId(principal.getSchoolId());
+        if (!found.isPresent() || !uname.equalsIgnoreCase(found.get().getUsername())) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody("not_found"));
         }
         return ResponseEntity.ok(viewOf(found.get()));
