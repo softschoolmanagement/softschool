@@ -46,6 +46,17 @@ public class SchoolSettings {
     private String schoolPrincipal;
     private String schoolRegNo;
 
+    // Social media pages (all optional), saved as full https:// links — see SocialLinks.
+    // Given to the school's website by WebsiteApiController.
+    @Column(length = 300)
+    private String socialFacebook;
+    @Column(length = 300)
+    private String socialInstagram;
+    @Column(length = 300)
+    private String socialYoutube;
+    @Column(length = 300)
+    private String socialTiktok;
+
     // ── Late Fee ─────────────────────────────────
     private Boolean lateFeeEnabled = true;
     private Integer lateFeeDeadlineDay = 10;
@@ -311,6 +322,38 @@ public class SchoolSettings {
 
     public void setSchoolRegNo(String schoolRegNo) {
         this.schoolRegNo = schoolRegNo;
+    }
+
+    public String getSocialFacebook() {
+        return socialFacebook;
+    }
+
+    public void setSocialFacebook(String socialFacebook) {
+        this.socialFacebook = socialFacebook;
+    }
+
+    public String getSocialInstagram() {
+        return socialInstagram;
+    }
+
+    public void setSocialInstagram(String socialInstagram) {
+        this.socialInstagram = socialInstagram;
+    }
+
+    public String getSocialYoutube() {
+        return socialYoutube;
+    }
+
+    public void setSocialYoutube(String socialYoutube) {
+        this.socialYoutube = socialYoutube;
+    }
+
+    public String getSocialTiktok() {
+        return socialTiktok;
+    }
+
+    public void setSocialTiktok(String socialTiktok) {
+        this.socialTiktok = socialTiktok;
     }
 
     public Boolean getLateFeeEnabled() {
