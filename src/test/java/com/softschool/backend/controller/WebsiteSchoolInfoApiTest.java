@@ -72,12 +72,12 @@ class WebsiteSchoolInfoApiTest {
             "/website-address|{\"website\":\"\"}",
             "/social-media|{\"facebook\":\"https://facebook.com/old\",\"instagram\":\"\",\"youtube\":\"\",\"tiktok\":\"\"}"})
     void eachDetail(String path, String json) throws Exception {
-        mvc.perform(get(BASE + path).header("X-Public-Key", key)).andExpect(status().isOk()).andExpect(content().json(json, org.springframework.test.json.JsonCompareMode.STRICT));
+        mvc.perform(get(BASE + path).header("X-Public-Key", key).accept(MediaType.APPLICATION_JSON)).andExpect(status().isOk()).andExpect(content().json(json, org.springframework.test.json.JsonCompareMode.STRICT));
     }
 
     @Test
     void allInOne() throws Exception {
-        mvc.perform(get(BASE + "/school-info").header("X-Public-Key", key)).andExpect(status().isOk())
+        mvc.perform(get(BASE + "/school-info").header("X-Public-Key", key).accept(MediaType.APPLICATION_JSON)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.whatsappNumber").value("0300-1234567"))
                 .andExpect(jsonPath("$.email").value("info@school.pk"))
                 .andExpect(jsonPath("$.socialMedia.facebook").value("https://facebook.com/old"));
