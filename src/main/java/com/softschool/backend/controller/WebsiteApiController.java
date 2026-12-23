@@ -65,6 +65,14 @@ import java.util.*;
  *   GET /api/public/website/{schoolId}/stats                { totalStudents, totalStaff }
  *   GET /api/public/website/{schoolId}/classes              classes with standard (monthly) fee and annual fee
  *   GET /api/public/website/{schoolId}/email                { email }
+ *   GET /api/public/website/{schoolId}/school-info          all contact details + social media links in one answer
+ *   GET /api/public/website/{schoolId}/social-media         { facebook, instagram, youtube, tiktok }
+ *   GET /api/public/website/{schoolId}/contact-phone        { phone }
+ *   GET /api/public/website/{schoolId}/whatsapp-number      { whatsappNumber }
+ *   GET /api/public/website/{schoolId}/address              { address }
+ *   GET /api/public/website/{schoolId}/website-address      { website }
+ *   GET /api/public/website/{schoolId}/principal            { principalName }
+ *   GET /api/public/website/{schoolId}/registration-number  { registrationNumber }
  *   GET /api/public/website/{schoolId}/result?regNo=..&name=..   one student's SENT results (name AND reg number
  *                                                                must both match; 10 wrong names per reg number per hour)
  * Answers: 404 unknown school, 401 missing / wrong public key, 403 API disabled or website URL not added yet.
@@ -444,6 +452,84 @@ public class WebsiteApiController {
         if (no != null) return no;
         String email = settings.findBySchoolId(schoolId).map(SchoolSettings::getSchoolEmail).orElse(null);
         return ResponseEntity.ok(Collections.singletonMap("email", email == null ? "" : email.trim()));
+    }
+
+    // ───── contact details and social media from Settings > Info & Setting. Fields left empty there are "" here. ─────
+
+    /** Everything in one answer: contact details and social media links. */
+    @GetMapping("/api/public/website/{schoolId}/school-info")
+    public ResponseEntity<?> schoolInfo(@PathVariable String schoolId, HttpServletRequest req) {
+        ResponseEntity<?> no = guard(schoolId, req);
+        if (no != null) return no;
+        SchoolSettings s = settings.findBySchoolId(schoolId).orElseGet(SchoolSettings::new);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("address", text(s.getSchoolAddress()));
+        m.put("phone", text(s.getSchoolPhone()));
+        m.put("whatsappNumber", text(s.getSchoolPhoneAlt()));
+        m.put("email", text(s.getSchoolEmail()));
+        m.put("website", text(s.getSchoolWebsite()));
+        m.put("principalName", text(s.getSchoolPrincipal()));
+        m.put("registrationNumber", text(s.getSchoolRegNo()));
+        m.put("socialMedia", social(s));
+        return ResponseEntity.ok(m);
+    }
+
+    @GetMapping("/api/public/website/{schoolId}/social-media")
+    public ResponseEntity<?> socialMedia(@PathVariable String schoolId, HttpServletRequest req) {
+        ResponseEntity<?> no = guard(schoolId, req);
+        if (no != null) return no;
+        return ResponseEntity.ok(social(settings.findBySchoolId(schoolId).orElseGet(SchoolSettings::new)));
+    }
+
+    @GetMapping("/api/public/website/{schoolId}/contact-phone")
+    public ResponseEntity<?> contactPhone(@PathVariable String schoolId, HttpServletRequest req) {
+        return oneDetail(schoolId, req, "phone", SchoolSettings::getSchoolPhone);
+    }
+
+    @GetMapping("/api/public/website/{schoolId}/whatsapp-number")
+    public ResponseEntity<?> whatsappNumber(@PathVariable String schoolId, HttpServletRequest req) {
+        return oneDetail(schoolId, req, "whatsappNumber", SchoolSettings::getSchoolPhoneAlt);
+    }
+
+    @GetMapping("/api/public/website/{schoolId}/address")
+    public ResponseEntity<?> address(@PathVariable String schoolId, HttpServletRequest req) {
+        return oneDetail(schoolId, req, "address", SchoolSettings::getSchoolAddress);
+    }
+
+    @GetMapping("/api/public/website/{schoolId}/website-address")
+    public ResponseEntity<?> websiteAddress(@PathVariable String schoolId, HttpServletRequest req) {
+        return oneDetail(schoolId, req, "website", SchoolSettings::getSchoolWebsite);
+    }
+
+    @GetMapping("/api/public/website/{schoolId}/principal")
+    public ResponseEntity<?> principal(@PathVariable String schoolId, HttpServletRequest req) {
+        return oneDetail(schoolId, req, "principalName", SchoolSettings::getSchoolPrincipal);
+    }
+
+    @GetMapping("/api/public/website/{schoolId}/registration-number")
+    public ResponseEntity<?> registrationNumber(@PathVariable String schoolId, HttpServletRequest req) {
+        return oneDetail(schoolId, req, "registrationNumber", SchoolSettings::getSchoolRegNo);
+    }
+
+    /** One field of Settings > Info & Setting as { key: value }. */
+    private ResponseEntity<?> oneDetail(String schoolId, HttpServletRequest req, String key,
+                                        java.util.function.Function<SchoolSettings, String> field) {
+        ResponseEntity<?> no = guard(schoolId, req);
+        if (no != null) return no;
+        return ResponseEntity.ok(Collections.singletonMap(key, text(settings.findBySchoolId(schoolId).map(field).orElse(""))));
+    }
+
+    private static Map<String, Object> social(SchoolSettings s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("facebook", text(s.getSocialFacebook()));
+        m.put("instagram", text(s.getSocialInstagram()));
+        m.put("youtube", text(s.getSocialYoutube()));
+        m.put("tiktok", text(s.getSocialTiktok()));
+        return m;
+    }
+
+    private static String text(String v) {
+        return v == null ? "" : v.trim();
     }
 
     // wrong names per (school, reg number): 10 an hour, so a name cannot be guessed for a known reg number

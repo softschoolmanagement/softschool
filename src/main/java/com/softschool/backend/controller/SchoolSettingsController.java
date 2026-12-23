@@ -8,6 +8,7 @@ import com.softschool.backend.repository.SchoolRepository;
 import com.softschool.backend.repository.SchoolSettingsRepository;
 import com.softschool.backend.repository.StudentRepository;
 import com.softschool.backend.service.PlanEnforcementService;
+import com.softschool.backend.service.SocialLinks;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -187,6 +188,17 @@ public class SchoolSettingsController {
         settings.setSchoolWebsite(incoming.getSchoolWebsite());
         settings.setSchoolPrincipal(incoming.getSchoolPrincipal());
         settings.setSchoolRegNo(incoming.getSchoolRegNo());
+
+        // Social media links: only written when the request carries them (an older app build
+        // cannot blank them out). "" clears a link.
+        try {
+            if (incoming.getSocialFacebook() != null)  settings.setSocialFacebook(SocialLinks.clean(incoming.getSocialFacebook(), SocialLinks.FACEBOOK));
+            if (incoming.getSocialInstagram() != null) settings.setSocialInstagram(SocialLinks.clean(incoming.getSocialInstagram(), SocialLinks.INSTAGRAM));
+            if (incoming.getSocialYoutube() != null)   settings.setSocialYoutube(SocialLinks.clean(incoming.getSocialYoutube(), SocialLinks.YOUTUBE));
+            if (incoming.getSocialTiktok() != null)    settings.setSocialTiktok(SocialLinks.clean(incoming.getSocialTiktok(), SocialLinks.TIKTOK));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
+        }
 
         // Late fee
         settings.setLateFeeEnabled(incoming.getLateFeeEnabled());
