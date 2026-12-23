@@ -30,4 +30,4 @@ jobs:
           distribution: temurin
           java-version: '17'
       - run: sh ./gradlew bootJar --no-daemon --console=plain
-      - run: sh ./gradlew test --tests '*BackendApplicationTests' --no-daemon --console=plain
+      - run: sh ./gradlew test --tests '*SocialLinksTest' --tests '*WebsiteSchoolInfoApiTest' --tests '*Exam*' --no-daemon --console=plain
