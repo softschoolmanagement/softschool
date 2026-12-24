@@ -371,6 +371,7 @@ public class FinanceController {
      * duplicate or resetting anything already billed/paid against it.
      */
     @PostMapping("/generate-voucher")
+    @Transactional
     public ResponseEntity<?> generateVoucherBilling(@RequestBody Map<String, Object> payload) {
         String schoolId = str(payload, "schoolId");
         String regNo = str(payload, "regNo");
@@ -426,6 +427,7 @@ public class FinanceController {
 
         boolean hasBreakdown = tuition != null || transport != null || otherCharges != null
                 || discountApplied != null || fineTotal != null;
+        double overpaidBefore = Math.max(0.0, nz(f.getPaidAmount()) - nz(f.getNetPayable()));
         if (hasBreakdown) {
             if (tuition != null) f.setBaseTuitionFee(tuition);
             if (transport != null) f.setTransportFee(transport);
@@ -441,6 +443,13 @@ public class FinanceController {
             f.calculateNetPayable();
             f = financeRepository.save(f);
         }
+
+        // FEATURE — advance fees: a student who has paid ahead has this bill
+        // settled from the advance straight away. Safe to repeat: only what is
+        // still unpaid is ever taken. Runs before the WhatsApp message so the
+        // parent is told the real balance.
+        returnUnneededFeeAdvance(f, overpaidBefore);
+        applyFeeAdvance(f);
 
         // Settings > WhatsApp "Fee Voucher": message the parent once per student per month
         // (background; de-duplicated, so editing/re-saving a voucher never re-sends).
@@ -548,7 +557,8 @@ public class FinanceController {
         List<Finance> ledgerRowsToMove = new ArrayList<>();
         for (Finance record : sourceRecords) {
             if (Finance.TYPE_STUDENT_FEE.equals(record.getRecordType())
-                    || Finance.TYPE_FINE.equals(record.getRecordType())) {
+                    || Finance.TYPE_FINE.equals(record.getRecordType())
+                    || Finance.TYPE_FEE_ADVANCE.equals(record.getRecordType())) {   // an unused advance follows the student
                 record.setRegNo(targetRegNo);
                 ledgerRowsToMove.add(record);
             }
@@ -797,6 +807,29 @@ public class FinanceController {
             return badRequest("regNo, monthKey and amount are required.");
         }
 
+        // FEATURE — advance fees: `amount` is what goes on this month's bill,
+        // `advance` is the extra the parent paid for the coming months. Both are
+        // saved in this one transaction.
+        double advance = roundMoney(doubleOr(payload, "advance", 0));
+        if (advance < 0) return badRequest("advance cannot be negative.");
+        if (advance > 0 && amount == 0 && discount <= 0) {
+            // Nothing for this month's bill: do not create or touch it, or a month
+            // with no voucher yet would start showing as billed.
+            Student payer = findStudentInSchool(regNo, schoolId);
+            if (payer == null) return badRequest("Student not found.");
+            saveFeeAdvanceEntry(schoolId, payer, monthKey, advance, ADVANCE_DEPOSIT,
+                    str(payload, "notes"), str(payload, "paymentDate"));
+            Map<String, Object> saved = new LinkedHashMap<>();
+            saved.put("regNo", payer.getRegNo());
+            saved.put("advanceBalance", feeAdvanceBalance(schoolId, payer.getRegNo()));
+            return ResponseEntity.ok(saved);
+        }
+        Student advancePayer = null;
+        if (advance > 0) {
+            advancePayer = findStudentInSchool(regNo, schoolId);
+            if (advancePayer == null) return badRequest("Student not found.");
+        }
+
         // BUGFIX — see getStudentFeeMasterForPayment's own docs: a payment
         // must be able to settle an EXISTING bill regardless of whether the
         // student is still on the active roster (getOrCreateStudentFeeMaster
@@ -840,7 +873,140 @@ public class FinanceController {
 
         Finance savedMaster = financeRepository.save(master);
         refreshPromotionCarrySnapshot(schoolId, regNo, monthKey, nz(savedMaster.getRemainingBalance()));
+        if (advancePayer != null) {
+            saveFeeAdvanceEntry(schoolId, advancePayer, monthKey, advance, ADVANCE_DEPOSIT,
+                    str(payload, "notes"), str(payload, "paymentDate"));
+        }
         return ResponseEntity.ok(savedMaster);
+    }
+
+    // =========================================================
+    // 4b. ADVANCE FEES (see Finance.TYPE_FEE_ADVANCE)
+    // =========================================================
+    private static final String ADVANCE_DEPOSIT = "Deposit";
+    private static final String ADVANCE_USED = "Used";
+    private static final String ADVANCE_RETURNED = "Returned";
+
+    /**
+     * Every student who has ever paid an advance:
+     * [{ regNo, balance, deposited, entries: [{ id, kind, amount, monthKey, date, payDate, note }] }]
+     * `amount` is signed, so the entries of one student add up to `balance`.
+     */
+    @GetMapping("/fee-advances")
+    public ResponseEntity<?> getFeeAdvances(@RequestParam String schoolId) {
+        if (isBlank(schoolId)) return badRequest("schoolId is required.");
+        return cachedJson(schoolId, "fin-fee-advances", () -> {
+            Map<String, List<Finance>> byStudent = new LinkedHashMap<>();
+            for (Finance row : financeRepository.findByRecordTypeAndSchoolIdOrderByCreatedAtAsc(
+                    Finance.TYPE_FEE_ADVANCE, schoolId)) {
+                byStudent.computeIfAbsent(String.valueOf(row.getRegNo()), k -> new ArrayList<>()).add(row);
+            }
+            List<Map<String, Object>> out = new ArrayList<>();
+            byStudent.forEach((regNo, rows) -> {
+                double balance = 0.0;
+                double deposited = 0.0;
+                List<Map<String, Object>> entries = new ArrayList<>();
+                for (Finance row : rows) {
+                    balance += nz(row.getAmount());
+                    if (ADVANCE_DEPOSIT.equals(row.getPaymentStatus())) deposited += nz(row.getAmount());
+                    Map<String, Object> e = new LinkedHashMap<>();
+                    e.put("id", row.getId());
+                    e.put("kind", row.getPaymentStatus());
+                    e.put("amount", nz(row.getAmount()));
+                    e.put("monthKey", row.getMonthKey());
+                    e.put("date", row.getLastTransactionDate() != null
+                            ? row.getLastTransactionDate().toInstant().toString() : null);
+                    e.put("payDate", row.getPayDate());
+                    e.put("note", row.getReason() != null ? row.getReason() : "");
+                    entries.add(e);
+                }
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("regNo", regNo);
+                m.put("balance", roundMoney(balance));
+                m.put("deposited", roundMoney(deposited));
+                m.put("entries", entries);
+                out.add(m);
+            });
+            return out;
+        });
+    }
+
+    private double feeAdvanceBalance(String schoolId, String regNo) {
+        double balance = 0.0;
+        for (Finance row : financeRepository.findBySchoolIdAndRegNo(schoolId, regNo)) {
+            if (Finance.TYPE_FEE_ADVANCE.equals(row.getRecordType())) balance += nz(row.getAmount());
+        }
+        return roundMoney(balance);
+    }
+
+    private void saveFeeAdvanceEntry(String schoolId, Student student, String monthKey, double signedAmount,
+                                     String kind, String note, String isoDate) {
+        Finance row = new Finance();
+        row.setSchoolId(schoolId);
+        row.setRecordType(Finance.TYPE_FEE_ADVANCE);
+        row.setRegNo(student.getRegNo());
+        row.setStudentName(student.getFullName());
+        row.setStudentClass(student.getStudentClass());
+        row.setSection(student.getSection());
+        row.setGuardianName(student.getGuardianName());
+        row.setMonthKey(monthKey);
+        row.setAmount(roundMoney(signedAmount));
+        row.setPaymentStatus(kind);
+        String text = note == null ? "" : note.trim();
+        row.setReason(text.length() > 250 ? text.substring(0, 250) : text);
+        applyPaymentDate(row, isoDate);
+        financeRepository.save(row);
+    }
+
+    /** Pays whatever is still open on this bill from the student's advance, as far as it reaches. */
+    private void applyFeeAdvance(Finance bill) {
+        double open = roundMoney(nz(bill.getRemainingBalance()));
+        if (open < 0.01) return;
+        double use = roundMoney(Math.min(open, feeAdvanceBalance(bill.getSchoolId(), bill.getRegNo())));
+        if (use < 0.01) return;
+        Student student = findStudentInSchool(bill.getRegNo(), bill.getSchoolId());
+        if (student == null) return;
+
+        saveFeeAdvanceEntry(bill.getSchoolId(), student, bill.getMonthKey(), -use, ADVANCE_USED, "", null);
+        bill.setPaidAmount(nz(bill.getPaidAmount()) + use);
+        applyPaymentDate(bill, null);
+        bill.calculateNetPayable();
+        settleCoveredFineRecords(bill, bill.getSchoolId());
+        financeRepository.save(bill);
+        refreshPromotionCarrySnapshot(bill.getSchoolId(), bill.getRegNo(), bill.getMonthKey(),
+                nz(bill.getRemainingBalance()));
+    }
+
+    /**
+     * A voucher that was paid from the advance and is then edited DOWN no longer
+     * needs all of that money: the part this edit freed goes back to the advance
+     * (never more than the bill took from it).
+     */
+    private void returnUnneededFeeAdvance(Finance bill, double overpaidBefore) {
+        double freed = Math.max(0.0, nz(bill.getPaidAmount()) - nz(bill.getNetPayable())) - overpaidBefore;
+        if (freed < 0.01) return;
+        double taken = 0.0;
+        for (Finance row : financeRepository.findBySchoolIdAndRegNo(bill.getSchoolId(), bill.getRegNo())) {
+            if (Finance.TYPE_FEE_ADVANCE.equals(row.getRecordType())
+                    && !ADVANCE_DEPOSIT.equals(row.getPaymentStatus())
+                    && Objects.equals(row.getMonthKey(), bill.getMonthKey())) {
+                taken -= nz(row.getAmount());
+            }
+        }
+        double giveBack = roundMoney(Math.min(freed, taken));
+        if (giveBack < 0.01) return;
+        Student student = findStudentInSchool(bill.getRegNo(), bill.getSchoolId());
+        if (student == null) return;
+
+        saveFeeAdvanceEntry(bill.getSchoolId(), student, bill.getMonthKey(), giveBack, ADVANCE_RETURNED,
+                "Voucher edited", null);
+        bill.setPaidAmount(nz(bill.getPaidAmount()) - giveBack);
+        bill.calculateNetPayable();
+        financeRepository.save(bill);
+    }
+
+    private double roundMoney(double value) {
+        return Math.round(value * 100.0) / 100.0;
     }
 
     // =========================================================

@@ -117,6 +117,18 @@ public class Finance {
     // existing regNo/monthKey/amount/reason/paymentStatus columns.
     public static final String TYPE_LATE_FINE_WAIVER = "LATE_FINE_WAIVER";
 
+    // FEATURE — advance fees. A small statement of account per student: one row
+    // per movement, and the student's advance is simply the SUM of `amount`.
+    //   paymentStatus "Deposit"  -> +amount, money paid ahead
+    //   paymentStatus "Used"     -> -amount, moved onto that monthKey's bill
+    //   paymentStatus "Returned" -> +amount, given back because that bill was
+    //                               later edited down
+    // Money sits here until a voucher uses it; only then is it added to that
+    // month's STUDENT_FEE paidAmount. So every rupee is counted as collected
+    // exactly once, and every reader of paidAmount / remainingBalance keeps
+    // working unchanged. Reuses existing columns — no schema change.
+    public static final String TYPE_FEE_ADVANCE = "FEE_ADVANCE";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;

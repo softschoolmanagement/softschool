@@ -86,6 +86,21 @@ public class SchoolSettings {
     // [{"key":"regNo","label":"Student ID"}, ...]. key = a Student field. null = the default four.
     @Column(columnDefinition = "TEXT")
     private String voucherStudentFields;
+    // Two students on one A4 page when a class, a section or the whole school is printed.
+    // Only used while voucherCopies is 2; never for Family Vouchers. null on old rows = off.
+    private Boolean voucherTwoPerPage = false;
+    // Print order of vouchers: "random" (null = the same, no fixed order), "regNo", "rollNo", or the
+    // key of one of the school's own whole-number admission fields (custom_...). Always ascending.
+    @Column(length = 60)
+    private String voucherSortBy = "random";
+    // true/null = class after class (in the order of the Settings class list), sorted inside each class.
+    private Boolean voucherSortClassWise = true;
+    // The picture box on the voucher: off/null = the student's photo, on = the school's payment
+    // QR code with "Scan to pay". The image is kept when it is switched off, so it can be
+    // switched on again without a new upload. voucherQrImage: small base64 data URI, "" / null = none.
+    private Boolean voucherQrEnabled = false;
+    @Column(columnDefinition = "MEDIUMTEXT")
+    private String voucherQrImage;
     // Pay Bill: one payment can cover every sibling (same siblingGroupId). Off = each child paid
     // separately. null on old rows = off.
     private Boolean siblingCombinedPay = false;
@@ -442,6 +457,46 @@ public class SchoolSettings {
 
     public void setVoucherStudentFields(String voucherStudentFields) {
         this.voucherStudentFields = voucherStudentFields;
+    }
+
+    public Boolean getVoucherTwoPerPage() {
+        return voucherTwoPerPage;
+    }
+
+    public void setVoucherTwoPerPage(Boolean voucherTwoPerPage) {
+        this.voucherTwoPerPage = voucherTwoPerPage;
+    }
+
+    public String getVoucherSortBy() {
+        return voucherSortBy;
+    }
+
+    public void setVoucherSortBy(String voucherSortBy) {
+        this.voucherSortBy = voucherSortBy;
+    }
+
+    public Boolean getVoucherSortClassWise() {
+        return voucherSortClassWise;
+    }
+
+    public void setVoucherSortClassWise(Boolean voucherSortClassWise) {
+        this.voucherSortClassWise = voucherSortClassWise;
+    }
+
+    public Boolean getVoucherQrEnabled() {
+        return voucherQrEnabled;
+    }
+
+    public void setVoucherQrEnabled(Boolean voucherQrEnabled) {
+        this.voucherQrEnabled = voucherQrEnabled;
+    }
+
+    public String getVoucherQrImage() {
+        return voucherQrImage;
+    }
+
+    public void setVoucherQrImage(String voucherQrImage) {
+        this.voucherQrImage = voucherQrImage;
     }
 
     public Boolean getSiblingCombinedPay() {

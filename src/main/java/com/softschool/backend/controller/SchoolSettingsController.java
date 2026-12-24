@@ -238,6 +238,24 @@ public class SchoolSettingsController {
             }
         }
 
+        if (incoming.getVoucherTwoPerPage() != null) settings.setVoucherTwoPerPage(incoming.getVoucherTwoPerPage());
+
+        // Voucher print order: only written when the request carries it.
+        if (incoming.getVoucherSortBy() != null) {
+            String sortBy = incoming.getVoucherSortBy().trim();
+            if (!VOUCHER_SORT_KEY.matcher(sortBy).matches()) return ResponseEntity.badRequest().build();
+            settings.setVoucherSortBy(sortBy);
+        }
+        if (incoming.getVoucherSortClassWise() != null) settings.setVoucherSortClassWise(incoming.getVoucherSortClassWise());
+
+        // Payment QR code on vouchers: only written when the request carries it. "" removes the image.
+        if (incoming.getVoucherQrImage() != null) {
+            String qr = incoming.getVoucherQrImage().trim();
+            if (!isVoucherQrImage(qr)) return ResponseEntity.badRequest().build();
+            settings.setVoucherQrImage(qr);
+        }
+        if (incoming.getVoucherQrEnabled() != null) settings.setVoucherQrEnabled(incoming.getVoucherQrEnabled());
+
         // New Admission form: mandatory switches + field edits.
         // Only written when the request carries them, so an older client (or a replayed
         // offline row) that does not know about these columns cannot blank them out.
@@ -617,6 +635,26 @@ public class SchoolSettingsController {
      */
     // A built-in Student field name, or one of the school's own admission-form fields (custom_…).
     private static final Pattern VOUCHER_FIELD_KEY = Pattern.compile("^([A-Za-z][A-Za-z0-9]{0,39}|custom_[a-z0-9_]{1,50})$");
+
+    private static final Pattern VOUCHER_SORT_KEY = Pattern.compile("^(random|regNo|rollNo|custom_[a-z0-9_]{1,50})$");
+
+    // The Settings page shrinks the picture to about 10-60 KB before sending it.
+    private static final int VOUCHER_QR_MAX_CHARS = 400_000;
+
+    /** "" (no image) or a small PNG/JPEG data URI holding nothing but base64: it is printed into an img tag. */
+    static boolean isVoucherQrImage(String v) {
+        if (v.isEmpty()) return true;
+        if (v.length() > VOUCHER_QR_MAX_CHARS) return false;
+        String data;
+        if (v.startsWith("data:image/png;base64,")) data = v.substring("data:image/png;base64,".length());
+        else if (v.startsWith("data:image/jpeg;base64,")) data = v.substring("data:image/jpeg;base64,".length());
+        else return false;
+        try {
+            return java.util.Base64.getDecoder().decode(data).length > 0;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
 
     /** ["Student Copy", ...] — 1 to 4 names, each 1-40 characters. Returns it re-serialised. */
     private String validateVoucherCopyNames(String raw) {
