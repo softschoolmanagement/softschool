@@ -32,16 +32,29 @@ public class School {
     private String prefix;
 
     // ONE-TIME security code (activation / password-reset key), stored only as a salted hash.
-    // It is valid for 15 minutes (securityCodeExpiry) and works exactly once: it is cleared as soon as the
-    // school registers or resets its password with it. The super admin generates a fresh one any time
-    // (POST /api/admin/schools/{id}/security-code); the plain code is shown once and never returned again.
+    // It never expires with time and works exactly once: it is cleared as soon as the school registers
+    // or resets its password with it. The super admin can make a new one any time
+    // (POST /api/admin/schools/{id}/security-code), which replaces the old one.
     // NOTE: schools have no username of their own here - they register with School ID + this code.
     @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     private String password;
 
-    // When the current one-time security code stops working (null = no active code).
+    // When the current code was issued (null = no active code). The column keeps its old name.
     @Column(name = "security_code_expiry")
     private Instant securityCodeExpiry;
+
+    /** true = an unused code is waiting. It has no time limit; using it (or making a new one) ends it. */
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonProperty("securityCodeActive")
+    public boolean isSecurityCodeActive() {
+        return password != null && securityCodeExpiry != null;
+    }
+
+    // ── SIGN-IN ACTIVITY (shown in the super admin) ──
+    @Column(name = "login_count")
+    private Integer loginCount;
+    @Column(name = "last_login_at")
+    private Instant lastLoginAt;
 
     // ── SCHOOL SELF-SERVICE LOGIN (public login page) ──
     // A school registers ONCE (from index.html) using its School ID + the
