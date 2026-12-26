@@ -119,7 +119,7 @@ public class SchoolAuthController {
         School school = found.get();
 
         if (!codeValid(school, code)) {
-            return badRequest("School ID or security code is not valid, or the code has expired or was already used. Ask Soft School for a new one.");
+            return badRequest("School ID or security code is not valid, or the code was already used. Ask Soft School for a new one.");
         }
         if (school.getUsername() != null && !school.getUsername().isEmpty()) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -176,7 +176,7 @@ public class SchoolAuthController {
         School school = found.get();
 
         if (!codeValid(school, code)) {
-            return badRequest("School ID or security code is not valid, or the code has expired or was already used. Ask Soft School for a new one.");
+            return badRequest("School ID or security code is not valid, or the code was already used. Ask Soft School for a new one.");
         }
         if (school.getUsername() == null || school.getUsername().isEmpty()) {
             return badRequest("This School ID has not registered a username yet. Please register first.");
@@ -236,6 +236,8 @@ public class SchoolAuthController {
         if (PasswordHashUtil.needsRehash(school.getLoginPasswordHash())) {
             school.setLoginPasswordHash(PasswordHashUtil.hash(password));
         }
+
+        recordSignIn(school);
 
         String rememberToken = null;
         if (req.isRemember()) {
@@ -470,6 +472,11 @@ public class SchoolAuthController {
         // Keep the SAME token and just extend its life (30 days from every use). Changing it each time made the
         // phone sign out when two requests used the old one together, or the app closed before saving the new one.
         String newToken = token;
+        // Auto sign-in runs on page loads, so it only counts after a 30-minute gap.
+        if (school.getLastLoginAt() == null
+                || school.getLastLoginAt().isBefore(Instant.now().minus(30, ChronoUnit.MINUTES))) {
+            recordSignIn(school);
+        }
         school.setRememberTokenExpiry(Instant.now().plus(REMEMBER_TOKEN_DAYS, ChronoUnit.DAYS));
         School saved = schoolRepository.save(school);
 
@@ -529,16 +536,16 @@ public class SchoolAuthController {
         return Collections.singletonMap("error", message);
     }
 
-    /** Constant-time, case-insensitive compare of the one-time school security code. */
-    /**
-     * The security code is ONE-TIME and short-lived: it must match the stored hash AND still be inside its
-     * 15-minute window. Once used (or expired) the school needs a fresh code from the super admin.
-     */
+    /** The security code is ONE-TIME with no time limit: it works until it is used or replaced. */
     private boolean codeValid(School school, String supplied) {
         if (school == null || supplied == null) return false;
         if (school.getPassword() == null || school.getSecurityCodeExpiry() == null) return false;
-        if (java.time.Instant.now().isAfter(school.getSecurityCodeExpiry())) return false;
         return PasswordHashUtil.verify(supplied.toLowerCase(java.util.Locale.ROOT), school.getPassword());
+    }
+
+    private void recordSignIn(School school) {
+        school.setLoginCount(school.getLoginCount() == null ? 1 : school.getLoginCount() + 1);
+        school.setLastLoginAt(Instant.now());
     }
 
     /** Burns the code so it can never be used a second time. */

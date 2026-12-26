@@ -93,8 +93,6 @@ public class SuperAdminController {
     private static final String SECURITY_CODE_DIGITS = "0123456789";
     private static final String SECURITY_CODE_CHARS = SECURITY_CODE_LETTERS + SECURITY_CODE_DIGITS;
     private static final int SECURITY_CODE_LENGTH = 7;
-    /** A security code works once and only for this many minutes. */
-    public static final int SECURITY_CODE_MINUTES = 15;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Object CREATION_LOCK = new Object();
 
@@ -184,7 +182,7 @@ public class SuperAdminController {
                 school.setSchoolId(buildSchoolId(nextSchoolIdSuffix()));
                 plainPassword = generateSecurityCode();
                 school.setPassword(com.softschool.backend.security.PasswordHashUtil.hash(plainPassword));
-                school.setSecurityCodeExpiry(java.time.Instant.now().plus(SECURITY_CODE_MINUTES, java.time.temporal.ChronoUnit.MINUTES));
+                school.setSecurityCodeExpiry(java.time.Instant.now());
 
                 try {
                     schoolRepository.save(school);
@@ -510,10 +508,7 @@ public class SuperAdminController {
         public String schoolId;
         public String name;
         public String password;
-        /** When this one-time code stops working (15 minutes after it was made). */
-        public java.time.Instant expiresAt;
         public SchoolCredentialsResponse(School school, String plainPassword) {
-            this.expiresAt = school.getSecurityCodeExpiry();
             this.id = school.getId();
             this.schoolId = school.getSchoolId();
             this.name = school.getName();
@@ -585,15 +580,15 @@ public ResponseEntity<?> updatePlan(@PathVariable String id, @RequestBody Plan p
     }).orElse(ResponseEntity.notFound().build());
 }
 
-// Makes a NEW one-time security code for a school (e.g. it forgot its password, or the old code expired).
-// The code is valid for 15 minutes and works once; any earlier code stops working immediately.
+// Makes a NEW one-time security code for a school (e.g. it forgot its password, or lost the code).
+// The code has no time limit and works once; any earlier code stops working immediately.
 // The plain code is returned only here, once - only its hash is stored.
 @PostMapping("/schools/{id}/security-code")
 public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
     return schoolRepository.findById(id).map(school -> {
         String plain = generateSecurityCode();
         school.setPassword(com.softschool.backend.security.PasswordHashUtil.hash(plain));
-        school.setSecurityCodeExpiry(java.time.Instant.now().plus(SECURITY_CODE_MINUTES, java.time.temporal.ChronoUnit.MINUTES));
+        school.setSecurityCodeExpiry(java.time.Instant.now());
         schoolRepository.save(school);
         return ResponseEntity.ok((Object) new SchoolCredentialsResponse(school, plain));
     }).orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body((Object) errorBody("School not found.")));
