@@ -107,7 +107,7 @@ public class BackupService {
     public Map<String, Object> buildBackup(String schoolId, String source) {
         Map<String, Object> school = schoolRepository.findBySchoolId(schoolId)
                 .map(s -> withoutFields(s, "password", "loginPasswordHash", "rememberTokenHash",
-                        "rememberTokenExpiry", "securityCodeExpiry"))
+                        "rememberTokenExpiry", "securityCodeExpiry", "securityCodeActive"))
                 .orElseGet(LinkedHashMap::new);
 
         List<?> students = studentRepository.findBySchoolId(schoolId);
