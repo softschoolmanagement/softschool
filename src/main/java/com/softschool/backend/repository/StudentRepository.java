@@ -118,6 +118,11 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
     // panel to show "X / studentLimit" usage and trigger the near-limit alert.
     long countBySchoolId(String schoolId);
 
+    // Active students of all present schools (home page counter).
+    @Query("select count(s) from Student s where (s.status is null or s.status = 'active') " +
+           "and s.schoolId in (select sc.schoolId from School sc)")
+    long countAllActive();
+
     // Live ACTIVE-student count for a school (status null or 'active').
     // Archived students (status 'graduated' / 'dropped') are excluded so they
     // do not count against the plan's studentLimit. Used by the super admin
