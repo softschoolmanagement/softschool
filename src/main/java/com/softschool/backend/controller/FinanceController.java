@@ -1586,6 +1586,17 @@ public class FinanceController {
         return bulkSave(Finance.TYPE_EXPENSE, payload);
     }
 
+    @GetMapping("/other-income")
+    public ResponseEntity<?> getOtherIncome(@RequestParam String schoolId) {
+        return bulkGet(Finance.TYPE_OTHER_INCOME, schoolId);
+    }
+
+    @PutMapping("/other-income")
+    @Transactional
+    public ResponseEntity<?> saveOtherIncome(@RequestBody Map<String, Object> payload) {
+        return bulkSave(Finance.TYPE_OTHER_INCOME, payload);
+    }
+
     @GetMapping("/vouchers")
     public ResponseEntity<?> getVouchers(@RequestParam String schoolId) {
         return bulkGet(Finance.TYPE_VOUCHER, schoolId);

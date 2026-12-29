@@ -82,6 +82,8 @@ public class Finance {
     // verbatim as JSON in {@link #payloadJson} on its own row, one row per
     // item, discriminated by recordType exactly like the other types above.
     public static final String TYPE_EXPENSE      = "EXPENSE";
+    // Money received other than student fees (Fees & Finance > Other Income). Same item shape as EXPENSE.
+    public static final String TYPE_OTHER_INCOME = "OTHER_INCOME";
     public static final String TYPE_CUSTOM_FEE   = "CUSTOM_FEE";
     public static final String TYPE_STAFF_BONUS  = "STAFF_BONUS";
     public static final String TYPE_STAFF_FINE   = "STAFF_FINE";
