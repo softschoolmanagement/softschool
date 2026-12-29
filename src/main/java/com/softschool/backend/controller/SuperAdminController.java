@@ -142,6 +142,39 @@ public class SuperAdminController {
         }
     }
 
+    @Autowired
+    private com.softschool.backend.repository.DeletedSchoolRepository deletedSchoolRepository;
+
+    @GetMapping("/deleted-schools")
+    public List<com.softschool.backend.model.DeletedSchool> deletedSchools() {
+        List<com.softschool.backend.model.DeletedSchool> list = deletedSchoolRepository.findAll();
+        list.forEach(d -> d.setLogo(com.softschool.backend.service.SchoolLogos.url(d.getLogo())));
+        java.util.Collections.reverse(list);   // newest first
+        return list;
+    }
+
+    // Which schools have a WhatsApp number linked right now. Separate from /schools because it asks the
+    // WhatsApp service. Values: linked | not_linked | unknown. Schools without the add-on are left out.
+    @GetMapping("/whatsapp-status")
+    public java.util.Map<String, String> whatsappStatus() {
+        java.util.Map<String, String> out = new java.util.concurrent.ConcurrentHashMap<>();
+        schoolRepository.findAll().parallelStream()
+                .filter(s -> Boolean.TRUE.equals(s.getWhatsappAutomation()))
+                .forEach(s -> {
+                    String id = s.getSchoolId();
+                    java.util.Map<String, Object> st = whatsAppService.status(id);
+                    if (st == null) return;
+                    boolean linked = Boolean.TRUE.equals(st.get("connected"));
+                    if (!linked && Boolean.TRUE.equals(s.getWhatsappDual())) {
+                        linked = Boolean.TRUE.equals(whatsAppService.statusSecond(id).get("connected"));
+                    }
+                    String state = String.valueOf(st.get("state"));
+                    out.put(id, linked ? "linked"
+                            : state.equals("service_down") || state.equals("not_configured") ? "unknown" : "not_linked");
+                });
+        return out;
+    }
+
     @GetMapping("/schools/next-id")
     public NextIdResponse previewNextSchoolId() {
         return new NextIdResponse(buildSchoolId(nextSchoolIdSuffix()));
@@ -910,6 +943,12 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
             schoolWebsiteRepository.deleteBySchoolId(school.getSchoolId());
             schoolWebsiteController.deleteAllPictures(school.getSchoolId());
             websiteApiAccessRepository.deleteBySchoolId(school.getSchoolId());
+            com.softschool.backend.model.DeletedSchool gone = new com.softschool.backend.model.DeletedSchool();
+            gone.setName(school.getName());
+            gone.setLogo(school.getLogo());
+            gone.setPlanId(school.getPlanId());
+            gone.setDeletedAt(java.time.Instant.now());
+            deletedSchoolRepository.save(gone);
             schoolRepository.delete(school);
             return ResponseEntity.noContent().build();
         }).orElse(ResponseEntity.notFound().build());
