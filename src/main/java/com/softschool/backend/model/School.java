@@ -97,6 +97,7 @@ public class School {
     // Use @Lob and LONGTEXT for MySQL to store large Base64 image strings
     @Lob
     @Column(name = "logo", columnDefinition = "LONGTEXT")
+    @com.fasterxml.jackson.databind.annotation.JsonSerialize(using = com.softschool.backend.service.LogoInlineSerializer.class)
     private String logo;
 
     private String planId;
