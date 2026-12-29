@@ -124,7 +124,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         // Only guard the API. Static assets / anything else pass straight
         // through, unmodified.
-        if (path == null || !path.startsWith("/api/")) {
+        // Logo images are cacheable static files; a long school list must not use up the API budget.
+        if (path == null || !path.startsWith("/api/")
+                || ("GET".equals(request.getMethod()) && path.startsWith("/api/public/logos/"))) {
             filterChain.doFilter(request, response);
             return;
         }
