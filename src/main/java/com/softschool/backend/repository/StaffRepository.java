@@ -29,6 +29,10 @@ public interface StaffRepository extends JpaRepository<Staff, Long> {
             "and coalesce(s.archived, false) = false")
     long countBySchoolId(@Param("schoolId") String schoolId);
 
+    // Staff of all present schools (home page counter).
+    @Query("select count(s) from Staff s where coalesce(s.archived, false) = false and s.schoolId in (select sc.schoolId from School sc)")
+    long countAllPresent();
+
     // PERFORMANCE FIX (slow Staff dashboard card AND slow Attendance page
     // roster cards) — see StaffSummaryDTO: selects only the plain columns
     // main.js's dashboard and attendance.js's roster cards actually read,
