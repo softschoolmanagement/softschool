@@ -332,6 +332,16 @@ public class Finance {
         return d != null ? d : 0.0;
     }
 
+    /**
+     * The exact moment of {@link #paymentDate}, for the salary slip (read only, not a column).
+     * paymentDate is this server's clock without a time zone, so a browser elsewhere cannot
+     * tell which hour it means.
+     */
+    public Long getPaymentEpochMs() {
+        return paymentDate == null ? null
+                : paymentDate.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
     /** Stamps applyDate/applyTime with "now", same format the old FineRecord constructor used. */
     public void stampApplyNow() {
         LocalDateTime now = LocalDateTime.now();
