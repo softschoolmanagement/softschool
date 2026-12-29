@@ -240,6 +240,12 @@ public class SchoolSettingsController {
 
         if (incoming.getVoucherTwoPerPage() != null) settings.setVoucherTwoPerPage(incoming.getVoucherTwoPerPage());
 
+        // Voucher paper: only written when the request carries it.
+        if (incoming.getVoucherPaper() != null) {
+            if (!VOUCHER_PAPERS.contains(incoming.getVoucherPaper())) return ResponseEntity.badRequest().build();
+            settings.setVoucherPaper(incoming.getVoucherPaper());
+        }
+
         // Voucher print order: only written when the request carries it.
         if (incoming.getVoucherSortBy() != null) {
             String sortBy = incoming.getVoucherSortBy().trim();
@@ -636,6 +642,7 @@ public class SchoolSettingsController {
     // A built-in Student field name, or one of the school's own admission-form fields (custom_…).
     private static final Pattern VOUCHER_FIELD_KEY = Pattern.compile("^([A-Za-z][A-Za-z0-9]{0,39}|custom_[a-z0-9_]{1,50})$");
 
+    private static final List<String> VOUCHER_PAPERS = List.of("a4", "thermal80", "thermal58");
     private static final Pattern VOUCHER_SORT_KEY = Pattern.compile("^(random|regNo|rollNo|custom_[a-z0-9_]{1,50})$");
 
     // The Settings page shrinks the picture to about 10-60 KB before sending it.

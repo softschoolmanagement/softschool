@@ -89,6 +89,10 @@ public class SchoolSettings {
     // Two students on one A4 page when a class, a section or the whole school is printed.
     // Only used while voucherCopies is 2; never for Family Vouchers. null on old rows = off.
     private Boolean voucherTwoPerPage = false;
+    // Paper the vouchers are printed on: "a4", or a thermal receipt roll, "thermal80" / "thermal58" (mm).
+    // null on old rows = a4.
+    @Column(length = 12)
+    private String voucherPaper = "a4";
     // Print order of vouchers: "random" (null = the same, no fixed order), "regNo", "rollNo", or the
     // key of one of the school's own whole-number admission fields (custom_...). Always ascending.
     @Column(length = 60)
@@ -465,6 +469,14 @@ public class SchoolSettings {
 
     public void setVoucherTwoPerPage(Boolean voucherTwoPerPage) {
         this.voucherTwoPerPage = voucherTwoPerPage;
+    }
+
+    public String getVoucherPaper() {
+        return voucherPaper;
+    }
+
+    public void setVoucherPaper(String voucherPaper) {
+        this.voucherPaper = voucherPaper;
     }
 
     public String getVoucherSortBy() {
