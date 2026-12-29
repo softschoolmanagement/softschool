@@ -107,8 +107,12 @@ public class SuperAdminController {
     // don't eat into the plan's studentLimit — they have their own
     // archiveStudentLimit.
     @GetMapping("/schools")
-    public List<SchoolWithUsage> getAllSchools() {
-        return schoolRepository.findAll().stream()
+    public List<SchoolWithUsage> getAllSchools(
+            @RequestParam(value = "logos", required = false) String logos) {
+        List<School> all = schoolRepository.findAll();
+        // ?logos=url: short image links instead of the image data (not saved: no transaction here).
+        if ("url".equals(logos)) all.forEach(s -> s.setLogo(com.softschool.backend.service.SchoolLogos.url(s.getLogo())));
+        return all.stream()
                 .map(school -> new SchoolWithUsage(
                         school,
                         studentRepository.countActiveBySchoolId(school.getSchoolId()),
@@ -162,7 +166,7 @@ public class SuperAdminController {
             school.setPlanId(req.getPlanId() != null ? req.getPlanId().trim() : "default");
             school.setStudentLimit(req.getStudentLimit());
             school.setStaffLimit(req.getStaffLimit());
-            school.setLogo(req.getLogo());
+            school.setLogo(com.softschool.backend.service.SchoolLogos.accept("", req.getLogo()));
             applyDeploymentFields(school, req);
             
             // Handle locks safely
@@ -626,7 +630,7 @@ public ResponseEntity<?> regenerateSecurityCode(@PathVariable Long id) {
             // An explicit removal sends an empty string "", which is still
             // != null, so removal still works correctly.
             if (req.getLogo() != null) {
-                school.setLogo(req.getLogo());
+                school.setLogo(com.softschool.backend.service.SchoolLogos.accept(school.getLogo(), req.getLogo()));
             }
 
             if (req.getLocks() != null) {

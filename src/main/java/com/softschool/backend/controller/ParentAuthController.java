@@ -335,7 +335,7 @@ public class ParentAuthController {
         String settingsName = ss == null ? null : ss.getSchoolName();
         m.put("schoolId", schoolId);
         m.put("name", settingsName != null && !settingsName.isBlank() ? settingsName : (school == null ? null : school.getName()));
-        m.put("logo", school == null ? null : school.getLogo());
+        m.put("logo", school == null ? null : com.softschool.backend.service.SchoolLogos.inline(school.getLogo()));
         m.put("address", ss == null ? null : ss.getSchoolAddress());
         m.put("phone", ss == null ? null : ss.getSchoolPhone());
         return m;

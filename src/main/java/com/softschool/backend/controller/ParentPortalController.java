@@ -106,7 +106,7 @@ public class ParentPortalController {
         Map<String, Object> branding = new LinkedHashMap<>();
         branding.put("schoolId", ctx.schoolId);
         branding.put("name", name);
-        branding.put("logo", school.getLogo());
+        branding.put("logo", com.softschool.backend.service.SchoolLogos.inline(school.getLogo()));
         branding.put("locks", planEnforcementService.resolveLocks(school));   // hides the Diary / Timetable cards
         return ResponseEntity.ok(branding);
     }

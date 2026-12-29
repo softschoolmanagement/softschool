@@ -302,7 +302,7 @@ public class SchoolAuthController {
             Map<String, Object> sc = new HashMap<>();
             String settingsName = ss == null ? null : ss.getSchoolName();
             sc.put("name", settingsName != null && !settingsName.isBlank() ? settingsName : school.getName());
-            sc.put("logo", school.getLogo());
+            sc.put("logo", com.softschool.backend.service.SchoolLogos.inline(school.getLogo()));
             sc.put("prefix", school.getPrefix());
             sc.put("address", ss == null ? null : ss.getSchoolAddress());
             sc.put("phone", ss == null ? null : ss.getSchoolPhone());
@@ -677,7 +677,7 @@ public class SchoolAuthController {
             this.name = s.getName();
             this.username = s.getUsername();
             this.prefix = s.getPrefix();
-            this.logo = s.getLogo();
+            this.logo = com.softschool.backend.service.SchoolLogos.inline(s.getLogo());
             this.planId = s.getPlanId();
             this.studentLimit = s.getStudentLimit();
             this.staffLimit = s.getStaffLimit();
