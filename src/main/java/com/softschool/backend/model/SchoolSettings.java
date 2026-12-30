@@ -93,6 +93,12 @@ public class SchoolSettings {
     // null on old rows = a4.
     @Column(length = 12)
     private String voucherPaper = "a4";
+    // Paper of the student fee receipt and of the staff salary slip: same values as voucherPaper.
+    // null = not chosen yet, which means the same paper as the vouchers.
+    @Column(length = 12)
+    private String receiptPaperStudent;
+    @Column(length = 12)
+    private String receiptPaperStaff;
     // Print order of vouchers: "random" (null = the same, no fixed order), "regNo", "rollNo", or the
     // key of one of the school's own whole-number admission fields (custom_...). Always ascending.
     @Column(length = 60)
@@ -477,6 +483,22 @@ public class SchoolSettings {
 
     public void setVoucherPaper(String voucherPaper) {
         this.voucherPaper = voucherPaper;
+    }
+
+    public String getReceiptPaperStudent() {
+        return receiptPaperStudent;
+    }
+
+    public void setReceiptPaperStudent(String receiptPaperStudent) {
+        this.receiptPaperStudent = receiptPaperStudent;
+    }
+
+    public String getReceiptPaperStaff() {
+        return receiptPaperStaff;
+    }
+
+    public void setReceiptPaperStaff(String receiptPaperStaff) {
+        this.receiptPaperStaff = receiptPaperStaff;
     }
 
     public String getVoucherSortBy() {

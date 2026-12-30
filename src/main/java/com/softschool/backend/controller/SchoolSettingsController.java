@@ -245,6 +245,15 @@ public class SchoolSettingsController {
             if (!VOUCHER_PAPERS.contains(incoming.getVoucherPaper())) return ResponseEntity.badRequest().build();
             settings.setVoucherPaper(incoming.getVoucherPaper());
         }
+        // Receipt paper: same rule and same choices.
+        if (incoming.getReceiptPaperStudent() != null) {
+            if (!VOUCHER_PAPERS.contains(incoming.getReceiptPaperStudent())) return ResponseEntity.badRequest().build();
+            settings.setReceiptPaperStudent(incoming.getReceiptPaperStudent());
+        }
+        if (incoming.getReceiptPaperStaff() != null) {
+            if (!VOUCHER_PAPERS.contains(incoming.getReceiptPaperStaff())) return ResponseEntity.badRequest().build();
+            settings.setReceiptPaperStaff(incoming.getReceiptPaperStaff());
+        }
 
         // Voucher print order: only written when the request carries it.
         if (incoming.getVoucherSortBy() != null) {
