@@ -128,6 +128,7 @@ public class WhatsAppController {
             wa.pushLimit(school(r), c.getDailyLimit());
         }
         if (in.containsKey("notifyVoucher")) c.setNotifyVoucher(Boolean.TRUE.equals(in.get("notifyVoucher")));
+        if (in.containsKey("notifyPayment")) c.setNotifyPayment(Boolean.TRUE.equals(in.get("notifyPayment")));
         if (in.containsKey("notifyReminder")) c.setNotifyReminder(Boolean.TRUE.equals(in.get("notifyReminder")));
         if (in.get("reminderBeforeDays") instanceof String d) c.setReminderBeforeDays(cleanDays(d));
         if (in.get("reminderAfterDays") instanceof String d) c.setReminderAfterDays(cleanDays(d));
@@ -135,6 +136,8 @@ public class WhatsAppController {
         if (in.get("absentTemplate") instanceof String s) c.setAbsentTemplate(clip(s));
         if (in.get("voucherTemplate") instanceof String s) c.setVoucherTemplate(clip(s));
         if (in.get("reminderTemplate") instanceof String s) c.setReminderTemplate(clip(s));
+        if (in.get("paymentTemplate") instanceof String s) c.setPaymentTemplate(clip(s));
+        if (in.get("paymentFamilyTemplate") instanceof String s) c.setPaymentFamilyTemplate(clip(s));
         if (in.get("absentFamilyTemplate") instanceof String s) c.setAbsentFamilyTemplate(clip(s));
         if (in.get("voucherFamilyTemplate") instanceof String s) c.setVoucherFamilyTemplate(clip(s));
         if (in.get("reminderFamilyTemplate") instanceof String s) c.setReminderFamilyTemplate(clip(s));

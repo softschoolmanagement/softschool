@@ -36,6 +36,16 @@ public class WhatsAppConfig {
           + "{children}\n"
           + "Due date: {duedate}. Please pay at your earliest. If you have already paid, kindly ignore this message.";
 
+    // Sent when a fee is paid. {paid} = received now, {month} = what was paid (fee month or custom fee name),
+    // {status} = "The fee is fully paid." or "Remaining balance: Rs. ...", {date} = payment date, {balance} = still to pay.
+    public static final String DEFAULT_PAYMENT =
+            "Assalam o Alaikum. {school} has received the fee of {student} (Class {class}) for {month}. "
+          + "Amount received: Rs. {paid} on {date}. {status} Thank you.";
+    public static final String DEFAULT_PAYMENT_FAMILY =
+            "Assalam o Alaikum. {school} has received the fee of your {count} children for {month} on {date}:\n"
+          + "{children}\n"
+          + "Total received: Rs. {paid}. {status} Thank you.";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -46,6 +56,7 @@ public class WhatsAppConfig {
     private Boolean enabled = false;          // master switch
     private Boolean notifyAbsent = true;      // auto message when a student is marked absent
     private Boolean notifyVoucher = false;    // message the parent when a fee voucher is generated
+    private Boolean notifyPayment = true;     // message the parent when a fee is paid (schools saved before this existed: on)
     private Boolean notifyReminder = false;   // on the chosen days around the fee due date, remind ONLY parents whose fee is still pending
     // Fee reminder schedule, relative to the due date. Days are comma lists, e.g. "1,3". Empty + reminderOnDue=false
     // means "no schedule chosen" and the old behaviour applies (one reminder after the deadline + grace days).
@@ -57,14 +68,17 @@ public class WhatsAppConfig {
     @Column(length = 1000) private String absentTemplate = DEFAULT_ABSENT;
     @Column(length = 1000) private String voucherTemplate = DEFAULT_VOUCHER;
     @Column(length = 1000) private String reminderTemplate = DEFAULT_REMINDER;
+    @Column(length = 1000) private String paymentTemplate = DEFAULT_PAYMENT;
 
     // One combined message per parent when several children (siblings) are involved. Blank = the defaults above.
     @Column(length = 1000) private String absentFamilyTemplate = DEFAULT_ABSENT_FAMILY;
     @Column(length = 1000) private String voucherFamilyTemplate = DEFAULT_VOUCHER_FAMILY;
     @Column(length = 1000) private String reminderFamilyTemplate = DEFAULT_REMINDER_FAMILY;
+    @Column(length = 1000) private String paymentFamilyTemplate = DEFAULT_PAYMENT_FAMILY;
 
     public boolean isOn()           { return Boolean.TRUE.equals(enabled); }
     public boolean wantsAbsent()    { return isOn() && !Boolean.FALSE.equals(notifyAbsent); }
     public boolean wantsVoucher()   { return isOn() && Boolean.TRUE.equals(notifyVoucher); }
+    public boolean wantsPayment()   { return isOn() && !Boolean.FALSE.equals(notifyPayment); }
     public boolean wantsReminder()  { return isOn() && Boolean.TRUE.equals(notifyReminder); }
 }

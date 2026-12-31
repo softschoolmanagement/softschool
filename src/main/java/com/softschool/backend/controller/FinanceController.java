@@ -822,6 +822,8 @@ public class FinanceController {
             Map<String, Object> saved = new LinkedHashMap<>();
             saved.put("regNo", payer.getRegNo());
             saved.put("advanceBalance", feeAdvanceBalance(schoolId, payer.getRegNo()));
+            whatsAppService.notifyPayment(schoolId, payer.getRegNo(), monthKey, 0, advance,
+                    doubleOrNull(payload, "balanceAfter"), str(payload, "paymentDate"));
             return ResponseEntity.ok(saved);
         }
         Student advancePayer = null;
@@ -877,6 +879,13 @@ public class FinanceController {
             saveFeeAdvanceEntry(schoolId, advancePayer, monthKey, advance, ADVANCE_DEPOSIT,
                     str(payload, "notes"), str(payload, "paymentDate"));
         }
+
+        // Settings > WhatsApp "Fee Paid": tell the parent (background, after this transaction is saved).
+        // The late fine is worked out on the Finance page and is not in this ledger, so the page sends what
+        // is really still owed; older pages do not, and the ledger's own balance is used.
+        Double balanceAfter = doubleOrNull(payload, "balanceAfter");
+        whatsAppService.notifyPayment(schoolId, savedMaster.getRegNo(), monthKey, amount, advance,
+                balanceAfter != null ? balanceAfter : nz(savedMaster.getRemainingBalance()), str(payload, "paymentDate"));
         return ResponseEntity.ok(savedMaster);
     }
 
@@ -1542,7 +1551,37 @@ public class FinanceController {
     @PutMapping("/custom-fees")
     @Transactional
     public ResponseEntity<?> saveCustomFees(@RequestBody Map<String, Object> payload) {
-        return bulkSave(Finance.TYPE_CUSTOM_FEE, payload);
+        // Settings > WhatsApp "Fee Paid": the whole list is saved at once, so compare it with the saved one
+        // to see which records were marked as paid just now.
+        String schoolId = str(payload, "schoolId");
+        boolean tell = !isBlank(schoolId) && whatsAppService.wantsPayment(schoolId);
+        Set<String> unpaid = tell ? customFeeRecords(bulkList(Finance.TYPE_CUSTOM_FEE, schoolId), false).keySet() : Set.of();
+
+        ResponseEntity<?> response = bulkSave(Finance.TYPE_CUSTOM_FEE, payload);
+        if (tell && response.getStatusCode().is2xxSuccessful()) {
+            customFeeRecords(payload.get("items"), true).forEach((key, r) -> {
+                if (unpaid.contains(key)) {
+                    whatsAppService.notifyCustomFeePaid(schoolId, r[0], r[1], r[2], Double.parseDouble(r[3]));
+                }
+            });
+        }
+        return response;
+    }
+
+    /** Custom fee records that are (or are not) paid: "feeId|studentId" -> { studentId, feeId, fee name, amount }. */
+    private Map<String, String[]> customFeeRecords(Object fees, boolean paid) {
+        Map<String, String[]> out = new LinkedHashMap<>();
+        JsonNode list = objectMapper.valueToTree(fees);
+        for (JsonNode fee : list) {
+            String feeId = fee.path("id").asText("");
+            for (JsonNode rec : fee.path("records")) {
+                String studentId = rec.path("studentId").asText("");
+                if (feeId.isEmpty() || studentId.isEmpty() || rec.path("paid").asBoolean(false) != paid) continue;
+                out.put(feeId + "|" + studentId, new String[]{
+                        studentId, feeId, fee.path("feeName").asText(""), String.valueOf(fee.path("amount").asDouble(0))});
+            }
+        }
+        return out;
     }
 
     @GetMapping("/staff-bonus")

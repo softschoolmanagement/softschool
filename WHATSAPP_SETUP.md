@@ -25,11 +25,11 @@ Each school links **its own number** (one Baileys session per `schoolId`). Paren
 1. Get a **dedicated number** (a spare SIM) with WhatsApp or WhatsApp Business installed on a phone. Don't use the principal's personal number.
 2. Log in → **Settings → WhatsApp** → **Show QR code**.
 3. On that phone: WhatsApp → **Linked devices → Link a device** → scan. (No camera access? Enter the number, click *Get link code*, then on the phone choose *Link with phone number instead* and type the code.)
-4. Status turns **Connected**. Tick **Turn automation ON**, choose *absent* and/or *fee receipt*, edit the message text, **Save**, then **Send test** to your own number.
+4. Status turns **Connected**. Tick **Turn automation ON**, choose *Absent Alert*, *Fee Voucher*, *Fee Paid* and/or *Fee Reminder*, edit the message text, **Save**, then **Send test** to your own number.
 5. Make sure each student has the parent's **WhatsApp Number** filled in (Students → WhatsApp Number, e.g. `03XX-XXXXXXX` or `+92 3XX XXXXXXX`). Messages go to this number only, never to the primary phone. Empty, wrong or placeholder numbers (like `11111`, `0300-0000000`, `0300-1234567`) are skipped automatically.
 6. Keep that phone charged and online (opens WhatsApp at least once every ~2 weeks, or WhatsApp unlinks it).
 
-After that: marking a student **absent** (by teacher, admin or biometric save) messages the parent once per day; recording a fee payment sends a receipt; *Send a message to parents now* broadcasts announcements/fee reminders to a class or everyone.
+After that: marking a student **absent** (by teacher, admin or biometric save) messages the parent once per day; recording a fee payment (*Fee Paid* switch, on by default) tells the parent what was received and what remains, in ONE message when several brothers / sisters are paid within 2 minutes of each other; *Send a message to parents now* broadcasts announcements/fee reminders to a class or everyone.
 
 ## C. Rules that keep the number safe
 - Baileys is **unofficial** — WhatsApp can ban numbers that look like spam. Use a dedicated number, let it live a few days on WhatsApp first, ask parents to save the number, and only send useful messages.
