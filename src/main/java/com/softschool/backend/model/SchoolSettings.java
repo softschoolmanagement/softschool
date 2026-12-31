@@ -166,6 +166,13 @@ public class SchoolSettings {
     @Column(columnDefinition = "TEXT")
     private String portalConfig;
 
+    // ── Subject sets (Settings > Class Subjects) ─
+    // {"version":1,"commonSubjects":["English",...],
+    //  "sets":[{"id":"set_ab12","name":"Set 1","subjects":["Physics",...]}]}
+    // null = never saved, which means the default common subjects and no sets.
+    @Column(columnDefinition = "TEXT")
+    private String subjectSetConfig;
+
     // ── Admin Portal Language ────────────────────
     // "en" (English, left-to-right) or "ur" (Urdu, right-to-left). One value per
     // school, so every admin of the school opens the portal in the same language
@@ -224,6 +231,9 @@ public class SchoolSettings {
         /** Sections stored as a comma-separated list, e.g. "A,B,Rose" */
         private String sections;
 
+        /** Id of the subject set given to this class; null = none. */
+        private String subjectSet;
+
         public ClassFee() {
         }
 
@@ -264,6 +274,14 @@ public class SchoolSettings {
 
         public void setSections(String sections) {
             this.sections = sections;
+        }
+
+        public String getSubjectSet() {
+            return subjectSet;
+        }
+
+        public void setSubjectSet(String subjectSet) {
+            this.subjectSet = subjectSet;
         }
     }
 
@@ -705,6 +723,14 @@ public class SchoolSettings {
         String c = code.trim().toLowerCase();
         return c.equals("en") || c.equals("ur");
     }
+    public String getSubjectSetConfig() {
+        return subjectSetConfig;
+    }
+
+    public void setSubjectSetConfig(String subjectSetConfig) {
+        this.subjectSetConfig = subjectSetConfig;
+    }
+
     public List<ClassFee> getClasses() {
         return classes;
     }
