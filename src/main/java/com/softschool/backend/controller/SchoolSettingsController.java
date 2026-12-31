@@ -1,5 +1,6 @@
 package com.softschool.backend.controller;
 
+import com.softschool.backend.service.SubjectSets;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.softschool.backend.model.SchoolSettings;
@@ -300,6 +301,15 @@ public class SchoolSettingsController {
             }
         }
 
+        // Subject sets: only written when the request carries them.
+        if (incoming.getSubjectSetConfig() != null && !incoming.getSubjectSetConfig().isBlank()) {
+            try {
+                settings.setSubjectSetConfig(SubjectSets.clean(incoming.getSubjectSetConfig()));
+            } catch (IllegalArgumentException e) {
+                return ResponseEntity.badRequest().build();
+            }
+        }
+
         // Admin portal language.
         // Only written when the request actually carries a supported value: an older
         // app build, or the hybrid upload replaying a row saved before this column
@@ -314,6 +324,18 @@ public class SchoolSettingsController {
         settings.setPayPenaltyType(incoming.getPayPenaltyType());
         settings.setPayPenaltyValue(incoming.getPayPenaltyValue());
         settings.setPayBonus(incoming.getPayBonus());
+
+        // A client that does not send subjectSet must not wipe it: null keeps the
+        // class's current set, "" removes it.
+        Map<String, String> previousSets = new HashMap<>();
+        for (SchoolSettings.ClassFee old : settings.getClasses()) {
+            if (old != null && old.getSubjectSet() != null) previousSets.put(normalize(old.getClassName()), old.getSubjectSet());
+        }
+        for (SchoolSettings.ClassFee row : incomingClasses) {
+            if (row == null) continue;
+            if (row.getSubjectSet() == null) row.setSubjectSet(previousSets.get(normalize(row.getClassName())));
+            else if (row.getSubjectSet().isBlank()) row.setSubjectSet(null);
+        }
 
         // Classes (replace entire list, mirrors frontend's saveAll() rebuild)
         settings.setClasses(incomingClasses);
@@ -913,6 +935,90 @@ public class SchoolSettingsController {
         return ResponseEntity.ok(settings.getClasses());
     }
 
+    /** The school's common subjects and subject sets. */
+    @GetMapping("/{schoolId}/subject-sets")
+    public ResponseEntity<String> getSubjectSets(@PathVariable String schoolId) {
+        String stored = repository.findBySchoolId(schoolId).map(SchoolSettings::getSubjectSetConfig).orElse(null);
+        return ResponseEntity.ok().contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(SubjectSets.orDefault(stored));
+    }
+
+    /** Saves all sets at once. Classes whose set was deleted become unassigned. */
+    @Transactional
+    @PutMapping("/{schoolId}/subject-sets")
+    public ResponseEntity<?> saveSubjectSets(@PathVariable String schoolId, @RequestBody String body) {
+        planEnforcementService.requireFeature(schoolId, PlanEnforcementService.FEATURE_SETTINGS);
+        String clean;
+        try {
+            clean = SubjectSets.clean(body);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", e.getMessage()));
+        }
+        SchoolSettings settings = repository.findBySchoolId(schoolId).orElseGet(SchoolSettings::new);
+        settings.setSchoolId(schoolId);
+        settings.setSubjectSetConfig(clean);
+        for (SchoolSettings.ClassFee row : settings.getClasses()) {
+            if (row.getSubjectSet() != null && SubjectSets.setName(clean, row.getSubjectSet()) == null) row.setSubjectSet(null);
+        }
+        repository.save(settings);
+        return ResponseEntity.ok().contentType(org.springframework.http.MediaType.APPLICATION_JSON).body(clean);
+    }
+
+    /** Body: {"className":"Class 5","setId":"set_ab12"}. A blank setId removes the set. */
+    @Transactional
+    @PutMapping("/{schoolId}/class-subject-set")
+    public ResponseEntity<?> assignSubjectSet(@PathVariable String schoolId, @RequestBody Map<String, String> body) {
+        planEnforcementService.requireFeature(schoolId, PlanEnforcementService.FEATURE_SETTINGS);
+        SchoolSettings settings = repository.findBySchoolId(schoolId).orElse(null);
+        SchoolSettings.ClassFee row = settings == null ? null : findClass(settings, body.get("className"));
+        if (row == null) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", "Save the class first."));
+        }
+        String setId = body.get("setId");
+        if (isBlank(setId)) {
+            row.setSubjectSet(null);
+        } else if (SubjectSets.setName(settings.getSubjectSetConfig(), setId) == null) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", "That subject set no longer exists."));
+        } else {
+            row.setSubjectSet(setId);
+        }
+        repository.save(settings);
+        return ResponseEntity.ok(Collections.singletonMap("message", "Saved."));
+    }
+
+    /**
+     * Subjects to offer for a class ("Class 5" or "Class 5 - A"): the common subjects
+     * plus those of its set. Every subject dropdown should read from here.
+     */
+    @GetMapping("/{schoolId}/class-subjects")
+    public ResponseEntity<Map<String, Object>> classSubjects(@PathVariable String schoolId,
+                                                             @RequestParam String className) {
+        SchoolSettings settings = repository.findBySchoolId(schoolId).orElseGet(SchoolSettings::new);
+        SchoolSettings.ClassFee row = findClass(settings, className);
+        String config = settings.getSubjectSetConfig();
+        String setId = row == null ? null : row.getSubjectSet();
+        String setName = SubjectSets.setName(config, setId);
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("className", className);
+        out.put("setId", setName == null ? null : setId);
+        out.put("setName", setName);
+        out.put("subjects", SubjectSets.subjectsFor(config, setId));
+        return ResponseEntity.ok(out);
+    }
+
+    /** Exact name first, then without a trailing " - Section". */
+    private SchoolSettings.ClassFee findClass(SchoolSettings settings, String label) {
+        if (isBlank(label)) return null;
+        int dash = label.lastIndexOf(" - ");
+        String[] wanted = dash < 0 ? new String[] { label } : new String[] { label, label.substring(0, dash) };
+        for (String name : wanted) {
+            for (SchoolSettings.ClassFee row : settings.getClasses()) {
+                if (row != null && normalize(row.getClassName()).equals(normalize(name))) return row;
+            }
+        }
+        return null;
+    }
+
     /** POST /api/settings/{schoolId}/reset — "Reset" button: wipes this school's row back to entity defaults. */
     @PostMapping("/{schoolId}/reset")
     public ResponseEntity<SchoolSettings> reset(@PathVariable String schoolId) {
@@ -920,10 +1026,12 @@ public class SchoolSettingsController {
         // Portals are not "settings defaults" (they are the roles the school made), so a
         // reset keeps them, the same way the offline app does.
         String keptPortals = repository.findBySchoolId(schoolId).map(SchoolSettings::getPortalConfig).orElse(null);
+        String keptSets = repository.findBySchoolId(schoolId).map(SchoolSettings::getSubjectSetConfig).orElse(null);
         repository.deleteBySchoolId(schoolId);
         SchoolSettings fresh = new SchoolSettings();
         fresh.setSchoolId(schoolId);
         fresh.setPortalConfig(keptPortals);
+        fresh.setSubjectSetConfig(keptSets);
         return ResponseEntity.ok(repository.save(fresh));
     }
 }
